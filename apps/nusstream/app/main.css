@@ -705,6 +705,10 @@ body.in-player #hint {
   box-shadow: 0 14px 48px rgba(0,0,0,0.85); max-width: 74%; text-align: center; line-height: 1.55;
   z-index: 1030;
 }
+/* Handoff al browser interno: unico pulsante dentro il messaggio del player */
+#pbrowser {
+  margin: 26px 0 0 0; font-size: 24px; padding: 12px 26px;
+}
 
 /* ---------------- Bottom Hint Bar ---------------- */
 #hint {

@@ -1,5 +1,15 @@
-/* NusStream 0.6.5 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.7 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.7:
+ *   - Proxy cloud (Cloudflare Worker): con l'URL configurato il player integrato funziona
+ *     anche senza root e senza PC. Il worker scarica l'unica pagina /embed/ che esige il
+ *     Referer (7 KB); playlist, chiave AES e segmenti arrivano diretti alla TV (ACAO *).
+ *   - embedGet: ordine bridge root → proxy cloud → refproxy PC → XHR diretto
+ * Novità 0.6.6:
+ *   - Handoff: se il player non può riprodurre (Vixcloud 403 senza Referer) apre il titolo
+ *     nel browser interno della TV (pulsante "Apri nel browser TV")
+ *   - resolveStream: fetch diretto dell'iframe (niente gate isScPayload) + regex embed
+ *     sia /embed/<id> sia /embed/?token=; errore "embed 403 ..." al posto del falso "HTTP 200"
  * Novità 0.6.5:
  *   - Diagnostica onesta: proxy n/d sulla TV (127.0.0.1 è la TV), niente "serve VPN"
  *   - ispBlockCheck: unknown senza root/curl; verdetto "unreachable" per dominio morto
@@ -822,6 +832,19 @@ function probeCatalog(force, cb) {
 		for (var i = 0; i < w.length; i++) { try { w[i](catalogProbe); } catch (e) {} }
 	});
 }
+/* L'iframe di NusStream è un wrapper ~1.4 KB (X-Frame-Options: SAMEORIGIN) con dentro
+ * <iframe src="https://vixcloud.cc/embed/?token=...">: non è un payload SC, quindi il gate
+ * isScPayload di siteGet lo scarterebbe. Qui si fetcha diretto, discovery solo se serve. */
+function iframeFetch(path, cb) {
+	if (!eng.confirmed) {
+		discoverDomain('', null, function (ok) {
+			if (!ok) { cb({ ok: false, status: 0, text: '' }); return; }
+			netGet(eng.host + path, '', cb, 12000);
+		});
+		return;
+	}
+	netGet(eng.host + path, '', cb, 12000);
+}
 function hostPath(path, qs) {
 	if (!qs) return eng.host + path;
 	var cleanQs = String(qs).replace(/^[?&]+/, '');
@@ -838,15 +861,36 @@ function proxyBase() {
 	var p = lsGet(LS_PROXY, TV.hasBridge() ? '' : PROXY_DEF);
 	return (typeof p === 'string' && p) ? p : '';
 }
+/* Proxy cloud (Cloudflare Worker): unica via senza root e senza PC. Vedi proxy/README.md.
+ * Contratto identico al refproxy: ?u=<embed>&r=<referer>&k=<chiave>. */
+var LS_VPROXY = 'nusstream.vproxy';
+var VPROXY_DEF = 'https://ziobill.mikedeang.workers.dev/'; /* Cloudflare Worker: embed con Referer */
+var VPROXY_KEY = 'nsk_7f3c2a9e14b8';
+function vproxyBase() {
+	var p = lsGet(LS_VPROXY, VPROXY_DEF);
+	return (typeof p === 'string' && p) ? p : '';
+}
 function embedGet(emb, cb) {
 	var ref = (eng.host || SEEDS[0]) + '/';
+	function viaVproxy(next) {
+		var vp = vproxyBase();
+		if (!vp) { next(); return; }
+		netGet(vp + '?k=' + VPROXY_KEY + '&u=' + encodeURIComponent(emb) + '&r=' + encodeURIComponent(ref), '', function (r) {
+			if (r.ok && /masterPlaylist/.test(r.text)) {
+				diag.bypass = 'proxy';
+				cb({ ok: true, status: 200, text: r.text, via: 'proxy' });
+				return;
+			}
+			next();
+		}, 12000);
+	}
 	function tryProxyAndDirect() {
 		var p = proxyBase();
-		if (!p) { netGet(emb, '', cb); return; }
+		if (!p) { viaVproxy(function () { netGet(emb, '', cb); }); return; }
 		if (p.charAt(p.length - 1) !== '/') p += '/';
 		netGet(p + '?u=' + encodeURIComponent(emb) + '&r=' + encodeURIComponent(ref), '', function (r) {
 			if (r.ok && /masterPlaylist/.test(r.text)) { cb(r); return; }
-			netGet(emb, '', cb);
+			viaVproxy(function () { netGet(emb, '', cb); });
 		}, 6000);
 	}
 	if (TV.hasBridge()) {
@@ -1077,10 +1121,10 @@ function resolveStream(item, attempt, cb) {
 		return;
 	}
 	var tail = item.epId ? ('episode_id=' + item.epId + '&next_episode=1') : '';
-	siteGet(hostPath('/it/iframe/' + item.tid + '-' + item.slug, tail), '', function (r) {
+	iframeFetch('/it/iframe/' + item.tid + '-' + item.slug + (tail ? '?' + tail : ''), function (r) {
 		if (!r.ok) { cb(null, 'server iframe HTTP ' + (r.status || 0)); return; }
-		var m = /(https:\/\/[^"'\s]*vixcloud[^"'\s]*\/embed\/\d+\?[^"'\s]+)/.exec(r.text)
-			|| /(https:\/\/[^"'\s]*vixcloud[^"'\s]*\/embed\/\d+[^"'\s]*)/.exec(r.text)
+		var m = /(https:\/\/[^"'\s]*vixcloud[^"'\s]*\/embed\/\d+[^"'\s]*)/.exec(r.text)
+			|| /(https:\/\/[^"'\s]*vixcloud[^"'\s]*\/embed\/\?token=[^"'\s]*)/.exec(r.text)
 			|| /(https:\/\/[^"'\s]*vixcloud[^"'\s]*\/embed\/[^\s"'>]+)/.exec(r.text)
 			|| /(?:src=["'])(https:\/\/[^"'\s]+\/embed\/[^\s"'>]+)/.exec(r.text);
 		if (!m) { cb(null, 'embed non trovato'); return; }
@@ -1098,7 +1142,9 @@ function resolveStream(item, attempt, cb) {
 
 			if (!(r2.ok && pu && tk && ex)) {
 				if ((attempt | 0) < 1) { setTimeout(function () { resolveStream(item, 1, cb); }, 900); return; }
-				if (emb) { cb(null, null, emb); return; }
+				/* 403 senza Referer = serve root/curl: motivo esplicito, il player fa handoff al browser */
+				if (r2.status === 403) { cb(null, 'embed 403 (Vixcloud richiede Referer: serve root/curl)', emb); return; }
+				if (emb) { cb(null, 'embed bloccato o token scaduto (serve root/curl)', emb); return; }
 				cb(null, 'token scaduto o embed bloccato'); return;
 			}
 			var sep = pu.indexOf('?') >= 0 ? '&' : '?';
@@ -2530,6 +2576,84 @@ function ensureHls(cb) {
 	};
 	document.head.appendChild(s);
 }
+/* ---------------- Handoff al browser interno della TV ----------------
+   Vixcloud risponde 403 senza Referer: senza root/curl l'HLS non è risolvibile
+   e l'iframe mostrerebbe solo un errore. In quel caso apriamo il titolo nel
+   browser webOS, che ha il Referer giusto. */
+var BROWSER_IDS = ['com.webos.app.browser', 'com.webos.app.webBrowser', 'com.webos.app.opera'];
+var pBrowserItem = null;
+function watchUrl(item) {
+	if (!item || !item.tid) return eng.host || SEEDS[0];
+	return (eng.host || SEEDS[0]) + '/it/watch/' + item.tid + '-' + item.slug
+		+ (item.epId ? '?episode_id=' + item.epId : '');
+}
+function browserLaunch(id, url, cb) {
+	TV.luna('luna://com.webos.applicationManager/launch',
+		{ id: id, params: { target: url } }, 8000, function (r) {
+			cb(!!(r && r.ok && (!r.data || r.data.returnValue !== false)));
+		});
+}
+function openInTvBrowser(url, cb) {
+	if (cb === undefined || cb === null) cb = function () {};
+	var i = 0;
+	function nextId() {
+		if (i >= BROWSER_IDS.length) { viaLaunchPoints(); return; }
+		var id = BROWSER_IDS[i++];
+		browserLaunch(id, url, function (ok) {
+			if (ok) { cb(true, id); return; }
+			nextId();
+		});
+	}
+	function viaLaunchPoints() {
+		TV.luna('luna://com.webos.applicationManager/listLaunchPoints', {}, 6000, function (r) {
+			var lps = (r && r.ok && r.data && r.data.launchPoints) || [], j, lp, hit = '', key;
+			for (j = 0; j < lps.length; j++) {
+				lp = lps[j] || {};
+				if (lp.id === 'org.nusstream.app') continue;
+				/* senza togliere "webos" ogni id com.webos.app.* matcherebbe "web" */
+				key = String(lp.id || '').replace(/webos/gi, '') + ' ' + String(lp.title || '');
+				if (!/browser|web|internet/i.test(key)) continue;
+				hit = String(lp.id || '');
+				break;
+			}
+			if (!hit) { cb(false, ''); return; }
+			browserLaunch(hit, url, function (ok) { cb(ok, hit); });
+		});
+	}
+	nextId();
+}
+function clearBrowserBtn() {
+	var b = $('pbrowser');
+	if (b && b.parentNode) b.parentNode.removeChild(b);
+}
+function activateBrowserBtn() {
+	openInTvBrowser(watchUrl(pBrowserItem), function (ok) {
+		if (ok) return;
+		var m = $('playmsg');
+		if (m && $('pbrowser')) m.textContent = 'Browser non disponibile su questa TV';
+	});
+}
+/* Motivo + pulsante focusabile nel messaggio del player (unico punto di verità) */
+function showBrowserHandoff(reason) {
+	var box = $('playmsg');
+	if (!box) return;
+	pBrowserItem = curPlayItem;
+	box.className = '';
+	box.innerHTML = '';
+	var t = document.createElement('div');
+	t.textContent = 'Impossibile riprodurre: ' + (reason || 'errore sorgente');
+	box.appendChild(t);
+	var b = document.createElement('div');
+	b.id = 'pbrowser';
+	b.className = 'pactionbtn focused';
+	b.setAttribute('role', 'button');
+	b.setAttribute('aria-label', 'Apri nel browser TV');
+	b.textContent = '🌐 Apri nel browser TV';
+	b.addEventListener('click', activateBrowserBtn);
+	box.appendChild(b);
+	if (lsGet('nusstream.handoff', '') === 'auto') activateBrowserBtn();
+}
+
 var playSeq = 0;
 function play(item) {
 	playCore(item, ++playSeq);
@@ -2559,6 +2683,7 @@ function playCore(item, seq) {
 	$('detail').className = 'hidden';
 	$('searchview').className = 'hidden';
 	$('playerview').className = '';
+	clearBrowserBtn();
 	$('playmsg').className = '';
 	$('playmsg').textContent = 'Risoluzione del canale…';
 	$('ptitle').textContent = item.sTitle || item.title || '';
@@ -2600,6 +2725,7 @@ function playCore(item, seq) {
 	var pk = progGet(item.url);
 
 	function useIframe(embUrl) {
+		clearBrowserBtn();
 		if (curHls) { try { curHls.destroy(); } catch (e) {} curHls = null; }
 		upForcedTop = false;
 		upClearStall();
@@ -2654,8 +2780,9 @@ function playCore(item, seq) {
 	function startPlayback(src, err, emb) {
 		if (screen !== ST.PLAY || seq !== playSeq) return;
 		if (!src) {
-			if (emb) { useIframe(emb); return; }
-			$('playmsg').textContent = 'Impossibile riprodurre: ' + (err || 'errore sorgente');
+			/* 403 Vixcloud: l'iframe mostrerebbe solo un errore → handoff al browser TV */
+			if (emb && !/403/.test(String(err || ''))) { useIframe(emb); return; }
+			showBrowserHandoff(err);
 			return;
 		}
 
@@ -2768,7 +2895,7 @@ function playCore(item, seq) {
 			$('playmsg').className = 'hidden';
 			v.onerror = function () {
 				if (emb) useIframe(emb);
-				else { $('playmsg').className = ''; $('playmsg').textContent = 'Il player non riesce a leggere il canale HLS.'; }
+				else showBrowserHandoff('il player non riesce a leggere il canale HLS');
 			};
 			v.src = src;
 			v.muted = false;
@@ -2778,7 +2905,7 @@ function playCore(item, seq) {
 			useIframe(emb);
 			return;
 		} else {
-			$('playmsg').textContent = 'Formato HLS non supportato dal browser.';
+			showBrowserHandoff('formato HLS non supportato dal browser');
 			return;
 		}
 
@@ -2831,6 +2958,7 @@ function playCore(item, seq) {
 function stopPlay() {
 	playSeq++;
 	clearInterval(autoNextTimer);
+	clearBrowserBtn();
 	upForcedTop = false;
 	upClearStall();
 	if (curHls) {
@@ -3041,6 +3169,13 @@ var keydownHandler = function (e) {
 	if (screen === ST.PLAY) {
 		playbarShow(pTopActive ? 9000 : 5000);
 		var v = $('video');
+
+		// Handoff browser attivo: OK apre, Back esce, il resto è inerte
+		if ($('pbrowser') && $('playmsg') && $('playmsg').className.indexOf('hidden') < 0) {
+			if (k === 13) { activateBrowserBtn(); e.preventDefault(); return; }
+			if (k === 461 || k === 8 || k === 27 || k === 413) { stopPlay(); e.preventDefault(); return; }
+			if (k === 37 || k === 39 || k === 38 || k === 40) { e.preventDefault(); return; }
+		}
 
 		// In Audio / Subtitles drawer mode
 		if (tracksDrawerOpen) {
@@ -3504,7 +3639,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.5';
+var APP_VER = '0.6.7';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [

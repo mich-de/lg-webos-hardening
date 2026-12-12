@@ -3,11 +3,11 @@
 ## Cos'è
 App webOS LG (TV, webOS 5.6.2) che fa da client per StreamingCommunity, UI stile Netflix.
 - Source: `app/{appinfo.json,index.html,main.css,main.js,oscar.js,hls.min.js,images/}` — vanilla JS ES5 (target reale Chromium 68 su webOS 5.6).
-- id app: `org.nusstream.app`, versione in `app/appinfo.json` (`0.6.3`, release GitHub `v0.6.3`), manifesto updater in `version.json`.
+- id app: `org.nusstream.app`, versione in `app/appinfo.json` (`0.6.5`, release GitHub `v0.6.5` = latest), manifesto updater in `version.json`.
 - Zero framework/bundler: `main.js` è sorgente non minificata (minificata da `ares-package` con terser nell'ipk).
 
 ## Dominio StreamingCommunity & Updater Ibrido
-- Il sito cambia dominio ogni poche settimane. Stato attuale seed primario: `https://streamingcommunityz.dad` (`cdn.streamingcommunityz.dad`).
+- Il sito cambia dominio ogni poche settimane. Stato attuale seed primario: `https://streamingcommunityz.place` (da 0.6.4; `*.dad` è morto).
 - Embed player Vixcloud: su TV webOS `embedGet()` usa direttamente `PalmServiceBridge` → `luna://org.webosbrew.hbchannel.service/exec` (`curl -sL -e <Referer>`), quindi funziona **senza alcun demone esterno**; su PC/fallback usa `tv/refproxy/refproxy.py` (`127.0.0.1:8897`) o iframe.
 - `siteGet` ha discovery single-flight anti-parked su 30 TLD in batch da 3 + fallback `curl` root (segue redirect cross-domain senza blocchi CORS) + pulsante manuale **🌐 Cerca nuovo dominio** in *Info & Update*.
 - **Updater ibrido in-app**: check silenzioso 4s dopo la Home + sezione *Info & Update* (controlla PC LAN `:8081`, Brume NAS `192.168.188.56:8080/nusstream/version.json`, GitHub Raw `apps/nusstream/version.json` e GitHub Releases; per repo GitHub privato supporta token opzionale in `/media/developer/nusstream/github.token`). Download IPK in `/tmp/nusstream-update.ipk`, verifica magic `!<arch>` + `sha256sum`, installazione detached `setsid` via `com.webos.appInstallService/dev/install` e rilancio automatico.
@@ -55,11 +55,25 @@ App webOS LG (TV, webOS 5.6.2) che fa da client per StreamingCommunity, UI stile
 ## Canale aggiornamenti: GitHub Releases
 - Updater: `api.github.com/repos/mich-de/lg-webos-hardening/releases/latest` (asset `org.nusstream.app_*.ipk`).
 - Fallback: `raw.githubusercontent.com/mich-de/lg-webos-hardening/master/apps/nusstream/version.json`.
-- Release create: `v0.6.0`, `v0.6.3`.
+- Release create: `v0.6.0`, `v0.6.3`, `v0.6.4`, `v0.6.5` (latest).
+
+## 0.6.4 → 0.6.5 (12/12/2026) — diagnostica onesta
+- Pubblicate **0.6.4** (`173fdae`) e **0.6.5** (`fae1fca`); release `v0.6.4`, `v0.6.5`. `*.ipk` non più tracciati (`*.ipk` in `.gitignore`, 11 storici untracked).
+- **0.6.4**: `SEEDS[0] = https://streamingcommunityz.place`; riga **Bypass** traccia i fetch reali (`siteGet` → `xhr`, `hbchannel`, `--doh-url`, `--resolve`) e mostra `non necessario (XHR ok)`; etichetta versione letta dal dispositivo (`webOS <sdkVersion> · Chromium <n>` da UA + Luna) al posto del fisso "webOS 5 / Chromium 68"; tutti i `gap` flex → margini (Chromium 68); `deploy.py` `PC_FALLBACK` default `.83`.
+- **0.6.5**: `PROXY_DEF` vuoto quando c'è il bridge (su TV `127.0.0.1:8897` è la TV, non il PC; refproxy a mano da `localStorage` `nusstream.proxy`). Verdetti ISP: `unreachable` dominio morto/non raggiungibile, `unknown` non verificabile (senza root/curl o DoH down), `isp-dns-block` solo se dimostrato con `--resolve`; **nessun consiglio VPN automatico**. `hbchannel` con `timeout` → "HBC registrato ma non risponde (root non attivo?)". Riga **Dispositivo** in Info (`modelName`/`firmwareVersion`/`otaId`/`boardType` via `getSystemInfo`) + in testa a `/tmp/nusstream-preflight.txt`. `TLDS_ALL` parte da `place`.
+
+## Rete: misure del 12/12/2026 (fetch da PC)
+- `GET https://streamingcommunityz.place/` → 200, **nessun** header CORS.
+- `GET /api/iframe/<id>` → `Access-Control-Allow-Origin: *`.
+- `GET https://vixcloud.co/embed/1` → **200 anche senza `Referer`** (il vecchio 403 non si presenta più).
+- In app il catalogo passa da `netGet` = **XHR puro** e su TV1 risulta online: l'origine `file://` dell'app webOS **non è soggetta a CORS**.
+- Conseguenza: **il root non è necessario** per catalogo, embed e HLS; serve solo se Vixcloud reintroduce il controllo `Referer` o l'ISP blocca a livello IP/SNI.
+- La card `MOTORE STREAM 127.0.0.1:8897 offline · fallback iframe` non indica un guasto di rete ma l'assenza di `curl`/hbchannel: non usarla come diagnostica.
 
 ## Limite architetturale: TV senza Homebrew Channel
 - Senza `luna://org.webosbrew.hbchannel.service/exec` non esiste `curl`: le XHR verso i domini catalogo falliscono per CORS e il motore ricade su `127.0.0.1:8897` (refproxy = sul PC, non sulla TV).
 - DoH **non** aggira blocchi IP/SNI (serve VPN).
+- **Aggiornato il 12/12/2026**: l'origine `file://` non è soggetta a CORS (vedi misure), quindi catalogo, embed e HLS funzionano anche senza root; la nota resta valida solo per il refproxy `:8897`.
 
 ## TV secondaria: LG 32LQ63806LC (dev mode, senza HBC)
 - Prodotta 12/2022. Sintomi: "Nessun dominio StreamingCommunity trovato sulla rete" + `127.0.0.1:8897 offline`.
@@ -67,8 +81,11 @@ App webOS LG (TV, webOS 5.6.2) che fa da client per StreamingCommunity, UI stile
 - Da fare: leggere `otaId` + `firmwareVersion` con
   `luna-send -n 1 -f luna://com.webos.service.tv.systemproperty/getSystemInfo '{"keys":["modelName","firmwareVersion","otaId","sdkVersion","boardType"]}'`
   e scegliere l'exploit su `cani.rootmy.tv`. **NON assumere SlopBro.**
+- **Causa reale del "Nessun dominio" (12/12/2026)**: due problemi lato dati, non lato rete — `eng.host` stantio `streamingcommunityz.dad` (dominio morto) e `TLDS_ALL` senza `place`. Fix in 0.6.5.
+- Passo pratico TV2: aggiornare con l'updater in-app (*Controlla aggiornamenti*, basta il dev mode, nessun PC), poi **Cerca nuovo dominio**.
 
 ## Debito noto
+- *(chiusi tra 0.6.4 e 0.6.5: `gap` flex → margini, etichetta versione letta dal dispositivo, `*.ipk` in `.gitignore` e untracked)*
 - `app/main.css`: `gap` in flex alle righe ~192 e 913-958 → ignorato da Chromium 68, va rimosso.
 - `app/index.html:225`: "webOS 5 / Chromium 68" scritto a mano, etichetta statica non rilevata.
 - 11 `.ipk` storici ancora tracciati nel repo; `.gitignore` non contiene `*.ipk`.
