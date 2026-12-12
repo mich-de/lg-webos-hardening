@@ -1,5 +1,14 @@
-/* NusStream 0.6.0 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.3 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.3:
+ *   - Code review fixes: cache DoH solo su NOERROR+A, verdetto "unknown" invece di falso OK,
+ *     timeout curl --doh-url/--resolve, single-flight del probe catalogo, Date via getResponseHeader
+ * Novità 0.6.2:
+ *   - Info & Diagnostica: righe DoH (cloudflare/google + latenza + IP) e Bypass (--doh-url/--resolve/hbchannel/xhr)
+ *   - Errore bridge/HBChannel esposto in chiaro nel preflight
+ * Novità 0.6.1:
+ *   - Diagnosi blocco ISP del DNS: DoH (cloudflare/google) + curl --doh-url / --resolve
+ *   - Preflight "Cosa manca": bridge, hbchannel, shell, orologio, internet, DoH, proxy, catalogo
  * Novità 0.4.1:
  *   - Fix Glitches & Stutter: Web Worker HLS abilitato per demuxing multithread + buffer controllato
  *   - Dati Video Reali: Risoluzione reale rilevata dal flusso (4K / 1080p FHD / 720p HD / SD), bitrate effettivo, codec H.264/H.265
@@ -295,7 +304,11 @@ var TV = (function () {
 	}
 	function exec(cmd, timeoutMs, cb) {
 		luna(EXEC, { command: cmd }, timeoutMs || 12000, function (r) {
-			if (!r.ok) { cb({ ok: false, out: '', err: r.err }); return; }
+			if (!r.ok) {
+				if (String(cmd) === 'echo ok' && r.err) diag.hbcErr = String(r.err);
+				cb({ ok: false, out: '', err: r.err });
+				return;
+			}
 			cb({ ok: true, out: String((r.data && r.data.stdoutString) || ''), data: r.data });
 		});
 	}
@@ -314,6 +327,9 @@ var TV = (function () {
 	}
 	return { hasBridge: hasBridge, q: q, luna: luna, exec: exec, httpGet: httpGet, UA: UA_TV };
 })();
+
+/* Stato condiviso della diagnostica di rete (visibile in Info & Diagnostica) */
+var diag = { dohVia: '', dohMs: 0, dohIp: '', dohErr: '', bypass: '', hbcErr: '' };
 
 /* ---------------- Motore Rete & Auto-Discovery Domini ---------------- */
 var TLDS_ALL = [
@@ -426,15 +442,253 @@ function adoptHost(newHost, newCdn, htmlIfAny) {
 	if (prev && prev !== eng.host) cacheClear();
 }
 
-/* Probe singolo host (XHR o root curl se XHR bloccato da CORS redirect) */
+/* Probe singolo host (XHR; se fallisce prova root curl con bypass DNS ISP via DoH) */
 function probeCandidateHost(cand, timeoutMs, cb) {
 	netGet(cand + '/', '', function (r) {
 		if (r.ok && isScPayload(r.text)) {
-			cb({ ok: true, host: cand, text: r.text });
+			diag.bypass = 'xhr';
+			cb({ ok: true, host: cand, text: r.text, via: 'xhr' });
 			return;
 		}
-		cb({ ok: false });
+		if (!TV.hasBridge()) { cb({ ok: false }); return; }
+		probeHostViaCurl(cand, Math.min(timeoutMs || 4500, 12000), function (pr) {
+			if (pr && pr.ok) { cb(pr); return; }
+			cb({ ok: false });
+		});
 	}, timeoutMs || 4800);
+}
+
+/* ---------------- DNS-over-HTTPS & diagnosi blocco ISP ---------------- */
+var DOH_CF = 'https://cloudflare-dns.com/dns-query';
+var DOH_G = 'https://dns.google/resolve';
+var dohCache = {};
+var curlDohOk = null; /* null=non rilevato, true/false=cache */
+
+function hostOf(u) {
+	var m = /^(?:https?:\/\/)?([^\/:?#]+)/.exec(String(u == null ? '' : u));
+	return m ? m[1] : '';
+}
+function isBadIp(ip) {
+	var s = String(ip || '');
+	if (!s) return true;
+	if (s === '0.0.0.0' || s === '127.0.0.1' || s === '::1') return true;
+	var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+	if (!m) return false;
+	var a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+	if (a === 0 || a === 10 || a === 127) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 192 && b === 168) return true;
+	if (a === 169 && b === 254) return true;
+	return false;
+}
+function firstSaneIp(ips) {
+	var i, s, m, j, ok;
+	for (i = 0; i < (ips || []).length; i++) {
+		s = String(ips[i] || '');
+		m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+		if (!m) continue;
+		ok = true;
+		for (j = 1; j <= 4; j++) if (parseInt(m[j], 10) > 255) ok = false;
+		if (!ok || isBadIp(s)) continue;
+		return s;
+	}
+	return '';
+}
+function dohParse(text) {
+	var j;
+	try { j = JSON.parse(text || ''); } catch (e) { return null; }
+	if (!j || typeof j.Status !== 'number') return null;
+	var ips = [], ttl = 0, a = j.Answer || [], i;
+	for (i = 0; i < a.length; i++) {
+		if (a[i] && a[i].type === 1 && a[i].data) {
+			ips.push(String(a[i].data));
+			if (a[i].TTL && a[i].TTL > ttl) ttl = a[i].TTL;
+		}
+	}
+	return { status: j.Status, ips: ips, ttl: ttl };
+}
+/* DoH JSON: cloudflare, poi fallback google. cb({ok,status,ips,ttl,via}) */
+function dohQuery(name, cb) {
+	var n = hostOf(name);
+	if (!n) { cb({ ok: false, err: 'no-name', status: -1, ips: [], via: '' }); return; }
+	if (dohCache[n] && (Date.now() - dohCache[n].t) < 300000) {
+		var c = dohCache[n].r;
+		diag.dohVia = c.via || diag.dohVia;
+		diag.dohIp = (c.ips && c.ips[0]) || diag.dohIp;
+		if (c.dohMs) diag.dohMs = c.dohMs;
+		cb(c);
+		return;
+	}
+	var tries = [{ b: DOH_CF, via: 'cloudflare' }, { b: DOH_G, via: 'google' }];
+	var ti = 0, t0 = Date.now();
+	function step() {
+		if (ti >= tries.length) {
+			diag.dohErr = 'non raggiungibile';
+			diag.dohMs = Date.now() - t0;
+			cb({ ok: false, err: 'doh-unreachable', status: -1, ips: [], via: '' });
+			return;
+		}
+		var t = tries[ti++];
+		netGet(t.b + '?name=' + encodeURIComponent(n) + '&type=A', 'application/dns-json', function (r) {
+			var p = r.ok ? dohParse(r.text) : null;
+			if (!p) { step(); return; }
+			var ms = Date.now() - t0;
+			var res = { ok: true, status: p.status, ips: p.ips, ttl: p.ttl, via: t.via, host: n, dohMs: ms };
+			diag.dohVia = t.via;
+			diag.dohMs = ms;
+			diag.dohIp = (p.ips && p.ips[0]) || '';
+			diag.dohErr = '';
+			/* cache solo risposte NOERROR con almeno un A: NXDOMAIN/SERVFAIL vanno riprovati */
+			if (p.status === 0 && p.ips && p.ips.length > 0) dohCache[n] = { t: Date.now(), r: res };
+			cb(res);
+		}, 4000);
+	}
+	step();
+}
+function dohResolveHost(host, cb) {
+	var h = hostOf(host);
+	dohQuery(h, function (r) {
+		cb({
+			ok: !!(r && r.ok), host: h, ips: (r && r.ips) || [],
+			status: r && typeof r.status === 'number' ? r.status : -1,
+			via: (r && r.via) || '', err: (r && r.err) || ''
+		});
+	});
+}
+/* Il curl locale supporta --doh-url? (una sola detection, poi cache) */
+function curlDohSupport(cb) {
+	if (curlDohOk !== null) { cb(curlDohOk); return; }
+	TV.exec('curl --help all 2>/dev/null | grep -c doh-url', 4000, function (r) {
+		if (!r || !r.ok) { cb(false); return; } /* exec fallito: non cachare, si ritenta */
+		var n = parseInt(String(r.out || '0').replace(/[^0-9]/g, '') || '0', 10);
+		curlDohOk = n > 0;
+		cb(curlDohOk);
+	});
+}
+/* Probe via curl root: 1) --doh-url (se supportato) 2) --resolve con IP da DoH. Max 2 tentativi/host. */
+function probeHostViaCurl(host, timeoutMs, cb) {
+	var h = hostOf(host);
+	if (!h) { cb({ ok: false }); return; }
+	var done = false, tm;
+	function fin(res) { if (done) return; done = true; clearTimeout(tm); cb(res); }
+	function finishText(txt, how) {
+		if (txt && isScPayload(txt)) {
+			diag.bypass = how || '--resolve';
+			fin({ ok: true, host: 'https://' + h, text: txt, via: 'curl' });
+		} else fin({ ok: false });
+	}
+	tm = setTimeout(function () { fin({ ok: false }); }, timeoutMs || 26000);
+	var base = TV.q('https://' + h + '/'), uaArg = ' -A ' + TV.q(TV.UA);
+	function tryResolve() {
+		dohResolveHost(h, function (r) {
+			var ip = r.ok ? firstSaneIp(r.ips) : '';
+			if (!ip) { finishText(''); return; }
+			var cmd = 'curl -sSL --compressed -m 8 --resolve ' + TV.q(h + ':443:' + ip)
+				+ uaArg + ' ' + base + ' | head -c 160000';
+			TV.exec(cmd, 12000, function (x) { finishText(x && x.ok ? x.out : '', '--resolve'); });
+		});
+	}
+	curlDohSupport(function (supp) {
+		if (!supp) { tryResolve(); return; }
+		var cmd = 'curl -sSL --compressed -m 8 --doh-url ' + TV.q(DOH_CF) + uaArg + ' ' + base + ' | head -c 160000';
+		TV.exec(cmd, 12000, function (x) {
+			var o = (x && x.ok) ? x.out : '';
+			if (o && isScPayload(o)) { finishText(o, '--doh-url'); return; }
+			tryResolve();
+		});
+	});
+}
+function ispClassify(direct, resolved) {
+	function good(c) { return c >= 200 && c < 400; }
+	function resp(c) { return c >= 400 && c < 600; }
+	if (good(direct)) return 'ok';
+	if (good(resolved) && (!direct || resp(direct))) return 'isp-dns-block';
+	if (!direct && !resolved) return 'tcp-block-or-down';
+	if (resp(direct) && !resolved) return 'ok';
+	return 'tcp-block-or-down';
+}
+
+/* Verdetto unico condiviso: ok | dns-hijack | isp-dns-block | nxdomain | tcp-block-or-down */
+var ispRunning = false, ispWaiters = [], ispLast = null;
+function ispBlockCheck(onProgress, cb) {
+	if (ispRunning) { ispWaiters.push(cb); return; }
+	if (ispLast && (Date.now() - ispLast.t) < 60000) { cb(ispLast.res); return; }
+	ispRunning = true;
+	var cands = buildSeedCandidates('').slice(0, 6);
+	var out = [], idx = 0;
+	function prog(msg) { if (onProgress) { try { onProgress(msg); } catch (e) {} } }
+	function done(res) {
+		ispRunning = false;
+		ispLast = { t: Date.now(), res: res };
+		try { cb(res); } catch (e) {}
+		var w = ispWaiters.slice();
+		ispWaiters = [];
+		for (var i = 0; i < w.length; i++) { try { w[i](res); } catch (e) {} }
+	}
+	function finish() {
+		var okCount = 0, unknownCount = 0, verdict = '', i;
+		for (i = 0; i < out.length; i++) {
+			if (out[i].verdict === 'ok') okCount++;
+			else if (out[i].verdict === 'unknown') unknownCount++;
+			else if (!verdict) verdict = out[i].verdict;
+		}
+		if (okCount > 0) verdict = 'ok';
+		else if (!verdict) verdict = unknownCount > 0 ? 'unknown' : 'ok';
+		done({ verdict: verdict, ok: verdict === 'ok', okCount: okCount, unknownCount: unknownCount, hosts: out });
+	}
+	function next() {
+		if (idx >= cands.length) { finish(); return; }
+		var h = hostOf(cands[idx++]);
+		prog('DNS ISP: ' + h + '…');
+		dohResolveHost(h, function (dr) {
+			var rec = { host: h, verdict: 'ok', code: 0, resolveCode: 0, ips: dr.ips || [], via: dr.via || '' };
+			if (!dr.ok) {
+				rec.verdict = 'unknown';     /* DoH irraggiungibile: nessun giudizio */
+				rec.detail = 'DoH non raggiungibile';
+			} else if (dr.status !== 0) {
+				rec.verdict = 'nxdomain';
+			} else if (!rec.ips.length) {
+				rec.verdict = 'unknown';     /* NOERROR senza record A */
+				rec.detail = 'NOERROR senza record A';
+			} else if (!firstSaneIp(rec.ips)) {
+				rec.verdict = 'dns-hijack';
+			}
+			if (!rec.ips.length || rec.verdict === 'dns-hijack' || rec.verdict === 'nxdomain') { out.push(rec); after(); return; }
+			if (!TV.hasBridge()) {
+				/* Browser: CORS impedisce la prova reale → non dichiariamo blocchi inesistenti */
+				netGet('https://' + h + '/', '', function (r) {
+					rec.code = (r && r.status) || 0;
+					if (!rec.code) { rec.detail = 'raggiungibilità non verificabile (CORS)'; }
+					out.push(rec);
+					after();
+				}, 4000);
+				return;
+			}
+			var ip = firstSaneIp(rec.ips), code = '%{http_code}';
+			var uaArg = ' -A ' + TV.q(TV.UA);
+			var cmd = 'D=$(curl -sS -m 5' + uaArg + ' -o /dev/null -w \'' + code + '\' ' + TV.q('https://' + h + '/') + ' 2>/dev/null || echo 000); ';
+			if (ip) cmd += 'R=$(curl -sS -m 6 --resolve ' + TV.q(h + ':443:' + ip) + uaArg + ' -o /dev/null -w \'' + code + '\' ' + TV.q('https://' + h + '/') + ' 2>/dev/null || echo 000); ';
+			else cmd += 'R=000; ';
+			cmd += 'echo "D=$D|R=$R"';
+			prog('IP/porta ' + h + '…');
+			TV.exec(cmd, 16000, function (x) {
+				var o = (x && x.out) || '';
+				var md = /D=(\d+)/.exec(o), mr = /R=(\d+)/.exec(o);
+				rec.code = md ? parseInt(md[1], 10) : 0;
+				rec.resolveCode = mr ? parseInt(mr[1], 10) : 0;
+				rec.verdict = ispClassify(rec.code, rec.resolveCode);
+				out.push(rec);
+				after();
+			});
+		});
+		function after() {
+			var last = out[out.length - 1];
+			if (last && last.verdict === 'ok') { finish(); return; }
+			if (out.length >= 4) { finish(); return; }
+			next();
+		}
+	}
+	next();
 }
 
 /* Auto-discovery completa (usata sia dal self-heal automatico sia dal pulsante in Info & Update) */
@@ -494,7 +748,7 @@ function discoverDomain(excludeHost, onProgress, cb) {
 		var left = slice.length;
 		for (var i = 0; i < slice.length; i++) {
 			(function (cand) {
-				probeCandidateHost(cand, 4500, function (pr) {
+				probeCandidateHost(cand, TV.hasBridge() ? 26000 : 4500, function (pr) {
 					left--;
 					if (resolved) return;
 					if (pr.ok) {
@@ -533,6 +787,21 @@ function siteGet(url, accept, cb) {
 		netGet(eng.host + relPath, accept, cb);
 	});
 }
+/* Single-flight del probe "/": card catalogo e preflight condividono lo stesso esito */
+var catalogProbe = { t: 0, ok: false, host: '' }, catalogBusy = false, catalogWaiters = [];
+function probeCatalog(force, cb) {
+	if (!force && catalogProbe.t && (Date.now() - catalogProbe.t) < 15000) { cb(catalogProbe); return; }
+	if (catalogBusy) { catalogWaiters.push(cb); return; }
+	catalogBusy = true;
+	siteGet(hostPath('/'), '', function (r) {
+		catalogProbe = { t: Date.now(), ok: !!(r && r.ok), host: (eng.host || '').replace(/^https:\/\//, '') };
+		catalogBusy = false;
+		try { cb(catalogProbe); } catch (e) {}
+		var w = catalogWaiters.slice();
+		catalogWaiters = [];
+		for (var i = 0; i < w.length; i++) { try { w[i](catalogProbe); } catch (e) {} }
+	});
+}
 function hostPath(path, qs) {
 	if (!qs) return eng.host + path;
 	var cleanQs = String(qs).replace(/^[?&]+/, '');
@@ -563,6 +832,7 @@ function embedGet(emb, cb) {
 	if (TV.hasBridge()) {
 		TV.httpGet(emb, ref, '', 10, function (res) {
 			if (res.ok && res.out && /masterPlaylist/.test(res.out)) {
+				diag.bypass = 'hbchannel';
 				cb({ ok: true, status: 200, text: res.out, via: 'hbchannel' });
 				return;
 			}
@@ -3214,7 +3484,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.0';
+var APP_VER = '0.6.3';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [
@@ -3600,9 +3870,243 @@ function manualDomainDiscovery() {
 				avviaHome(true);
 			}
 		} else {
-			creditsState('csitestate', 'ko', 'nessun dominio raggiungibile');
-			showAppToast('Nessun dominio StreamingCommunity trovato sulla rete.', true, 5500);
+			var ispBlocked = !!(ispLast && ispLast.res && ispLast.res.verdict === 'isp-dns-block');
+			creditsState('csitestate', 'ko', ispBlocked ? 'DNS ISP bloccato: serve bypass DoH' : 'nessun dominio raggiungibile');
+			showAppToast(ispBlocked
+				? 'Il DNS dell\'ISP blocca StreamingCommunity: serve root (Homebrew Channel) per il bypass DoH, oppure una VPN.'
+				: 'Nessun dominio StreamingCommunity trovato sulla rete.', true, 6500);
 		}
+	});
+}
+
+/* ---------------- Preflight self-check ("cosa manca") ---------------- */
+var TIME_SRC = 'https://raw.githubusercontent.com/mich-de/lg-webos-hardening/master/apps/nusstream/version.json';
+var preflightPath = '', preflightBusy = false, preflightWaiters = [];
+
+function b64enc(s) {
+	try { return window.btoa(unescape(encodeURIComponent(String(s)))); } catch (e) { return ''; }
+}
+function netDate(url, cb) {
+	var x = new XMLHttpRequest(), done = false;
+	function fin(v) { if (done) return; done = true; cb(v); }
+	x.open('GET', url, true);
+	x.timeout = 5000;
+	x.onload = function () {
+		var hs = String(x.getAllResponseHeaders() || '').split(/\r?\n/), i, m, t = 0;
+		for (i = 0; i < hs.length; i++) {
+			m = /^date:\s*(.+)$/i.exec(hs[i]);
+			if (m) { t = Date.parse(m[1]); break; }
+		}
+		if (!t || isNaN(t)) {
+			/* fallback: header Date esposto solo per i safelisted (non sempre presente in getAllResponseHeaders) */
+			try { var d1 = x.getResponseHeader('Date'); if (d1) t = Date.parse(d1); } catch (e2) {}
+		}
+		fin(!t || isNaN(t) ? 0 : t);
+	};
+	x.onerror = x.ontimeout = function () { fin(0); };
+	try { x.send(null); } catch (e) { fin(0); }
+}
+function preflightSummary(items) {
+	var bad = [], i;
+	for (i = 0; i < items.length; i++) if (!items[i].ok) bad.push(items[i].id);
+	if (!bad.length) return 'preflight: tutto ok';
+	return 'preflight: ' + bad.join(' ko, ') + ' ko, resto ok';
+}
+function preflightReport(items) {
+	var lines = ['NusStream v' + APP_VER + ' preflight', preflightSummary(items), ''], i, it;
+	for (i = 0; i < items.length; i++) {
+		it = items[i];
+		lines.push((it.ok ? '[ok] ' : '[ko] ') + it.id + ' — ' + it.label + ': ' + (it.detail || '')
+			+ (it.ok || !it.fix ? '' : ' — fix: ' + it.fix));
+	}
+	return lines.join('\n');
+}
+/* Diagnosi completa: bridge, hbchannel, shell, orologio, internet, DoH, blocco ISP, proxy, catalogo */
+function preflightCheck(onProgress, cb) {
+	var items = [], ispRes = null, netOk = false;
+	function prog(msg) { if (onProgress) { try { onProgress(msg); } catch (e) {} } }
+	function add(id, label, ok, detail, fix) {
+		items.push({ id: id, label: label, ok: !!ok, detail: detail || '', fix: fix || '' });
+	}
+	function finish() {
+		var all = true, i;
+		for (i = 0; i < items.length; i++) if (!items[i].ok) { all = false; break; }
+		preflightPath = '';
+		if (TV.hasBridge()) {
+			var b64 = b64enc(preflightReport(items));
+			if (b64) {
+				TV.exec('printf "%s" ' + TV.q(b64) + ' | base64 -d > /tmp/nusstream-preflight.txt', 8000, function () {});
+				preflightPath = '/tmp/nusstream-preflight.txt';
+			}
+		}
+		cb({ ok: all, items: items, summary: preflightSummary(items), report: preflightPath });
+	}
+	function stepHb() {
+		var bridge = TV.hasBridge();
+		add('bridge', 'Bridge luna', bridge, bridge ? 'disponibile' : 'assente', 'Serve dev mode o Homebrew Channel');
+		if (!bridge) {
+			add('hbchannel', 'Homebrew Channel', false, 'saltato (nessun bridge)', 'Installa/avvia Homebrew Channel (org.webosbrew.hbchannel)');
+			add('shell', 'Shell root (curl/wget)', false, 'saltato (nessun bridge)', 'Nessun curl/wget: TV non rootata (SlopBro)');
+			stepTime(); return;
+		}
+		prog('preflight: hbchannel…');
+		TV.exec('echo ok', 4000, function (r) {
+			var ok = !!(r && r.ok && String(r.out).indexOf('ok') >= 0);
+			var err = (r && r.err) ? String(r.err) : '';
+			if (!ok && err) diag.hbcErr = err;
+			add('hbchannel', 'Homebrew Channel', ok,
+				ok ? 'exec attivo' : ('exec non disponibile' + (err ? ': ' + err : '')),
+				'Installa/avvia Homebrew Channel (org.webosbrew.hbchannel)');
+			stepShell();
+		});
+	}
+	function stepShell() {
+		prog('preflight: shell…');
+		TV.exec('command -v curl || command -v wget', 5000, function (r) {
+			var bin = (r && r.ok) ? String(r.out || '').replace(/^\s+|\s+$/g, '') : '';
+			add('shell', 'Shell root (curl/wget)', !!bin, bin ? bin.split('\n')[0] : 'nessun binario', 'Nessun curl/wget: TV non rootata (SlopBro)');
+			stepInternet();
+		});
+	}
+	function stepInternet() {
+		prog('preflight: internet…');
+		netGet(TIME_SRC, '', function (r) {
+			netOk = !!(r && r.ok);
+			add('internet', 'Internet (GitHub)', netOk, netOk ? 'HTTP ' + r.status : 'irraggiungibile', 'Controlla Wi-Fi/LAN della TV');
+			stepTime();
+		}, 6000);
+	}
+	function stepTime() {
+		prog('preflight: orologio…');
+		netDate(TIME_SRC, function (t) {
+			if (!t) {
+				/* header Date non esposto dal CORS: se internet va, non dichiariamo KO */
+				add('time', 'Orologio TV', netOk,
+					netOk ? 'non verificabile (header Date non esposto)' : 'server tempo non raggiungibile',
+					'Imposta ora/data automatica (TLS fallisce con orologio sbagliato)');
+				stepDoh(); return;
+			}
+			var drift = Math.abs(Date.now() - t), ok = drift < 86400000;
+			add('time', 'Orologio TV', ok, ok ? ('scarto ' + Math.round(drift / 60000) + ' min') : ('scarto ' + Math.round(drift / 3600000) + ' h · data errata'),
+				'Imposta ora/data automatica (TLS fallisce con orologio sbagliato)');
+			stepDoh();
+		});
+	}
+	function stepDoh() {
+		prog('preflight: DoH…');
+		dohQuery('example.com', function (r) {
+			var ok = !!(r && r.ok && r.status === 0 && r.ips && r.ips.length);
+			add('doh', 'DNS-over-HTTPS', ok, ok ? ('via ' + r.via + ' · ' + r.ips[0]) : 'non raggiungibile', 'DoH non raggiungibile: rete/firewall');
+			stepIsp();
+		});
+	}
+	function stepIsp() {
+		prog('preflight: blocco ISP…');
+		ispBlockCheck(null, function (res) {
+			ispRes = res;
+			var v = res.verdict, det = v;
+			if (v === 'isp-dns-block') det = 'DNS ISP bloccato (bypass DoH/--resolve pronto)';
+			else if (v === 'dns-hijack') det = 'DNS ISP alterato (IP privato/0.0.0.0)';
+			else if (v === 'nxdomain') det = 'dominio inesistente';
+			else if (v === 'tcp-block-or-down') det = 'IP/porta bloccati';
+			else if (v === 'unknown') det = 'non verificabile (DoH non raggiungibile)';
+			else det = 'ok';
+			add('isp', 'Blocco ISP', v === 'ok' || v === 'isp-dns-block', det,
+				v === 'tcp-block-or-down' ? 'IP bloccati dall ISP: serve VPN' : 'Verifica DNS/router o attiva il bypass DoH (root)');
+			stepProxy();
+		});
+	}
+	function stepProxy() {
+		var pb = proxyBase();
+		if (!pb) { add('proxy', 'refproxy PC', true, 'non configurato (skip)', ''); stepCatalog(); return; }
+		if (pb.charAt(pb.length - 1) !== '/') pb += '/';
+		prog('preflight: refproxy…');
+		netGet(pb + 'ping', '', function (r) {
+			add('proxy', 'refproxy PC (' + pb.replace(/^https?:\/\//, '').replace(/\/$/, '') + ')', !!(r && r.ok),
+				(r && r.ok) ? 'online' : 'offline', 'refproxy non attivo sul PC (porta 8897)');
+			stepCatalog();
+		}, 4000);
+	}
+	function stepCatalog() {
+		prog('preflight: catalogo…');
+		var v = ispRes ? ispRes.verdict : '';
+		var fix = 'Usa "Cerca nuovo dominio" o verifica la rete';
+		if (v === 'isp-dns-block') fix = 'DNS ISP bloccato, bypass DoH attivo';
+		else if (v === 'tcp-block-or-down') fix = 'IP bloccati dall ISP: serve VPN';
+		else if (v === 'dns-hijack') fix = 'DNS ISP alterato: serve root per il bypass DoH';
+		else if (v === 'nxdomain') fix = 'Dominio non registrato: cerca un nuovo dominio';
+		probeCatalog(false, function (c) {
+			add('catalog', 'Catalogo StreamingCommunity', c.ok,
+				c.ok ? ('online · ' + (c.host || '')) : 'offline', fix);
+			finish();
+		});
+	}
+	stepHb();
+}
+var ISP_TXT = {
+	'ok': 'OK',
+	'dns-hijack': 'DNS ISP alterato (0.0.0.0)',
+	'isp-dns-block': 'DNS ISP bloccato → bypass DoH attivo',
+	'nxdomain': 'dominio inesistente',
+	'tcp-block-or-down': 'IP/porta bloccati (serve VPN)',
+	'unknown': 'non verificabile (DoH non raggiungibile)'
+};
+function renderIspCard(res) {
+	var vEl = $('cisp'), sEl = $('cispstate');
+	if (!vEl || !sEl) return;
+	var v = (res && res.verdict) || 'ok', hs = (res && res.hosts) || [];
+	var first = hs.length ? hs[0] : null, i;
+	for (i = 0; i < hs.length; i++) { if (hs[i].verdict === 'ok') { first = hs[i]; break; } }
+	var host = first ? first.host : '';
+	var ip = first && first.ips && first.ips.length ? first.ips[0] : '';
+	var via = first && first.via ? first.via : '';
+	vEl.textContent = host || '—';
+	var det = ISP_TXT[v] || v;
+	if (via) det += ' · via DoH ' + via;
+	if (ip) det += ' · ' + ip;
+	var kind = v === 'ok' ? 'ok' : (v === 'isp-dns-block' ? 'upd' : (v === 'unknown' ? 'wait' : 'ko'));
+	creditsState('cispstate', kind, det);
+}
+/* Righe "DoH" e "Bypass": rendono visibile l'uso di Cloudflare DoH */
+function renderDohRows() {
+	var dEl = $('cdoh'), bEl = $('cbypass');
+	if (dEl) dEl.textContent = diag.dohVia ? (diag.dohVia + (diag.dohMs ? ' · ' + diag.dohMs + ' ms' : '') + (diag.dohIp ? ' · ' + diag.dohIp : '')) : (diag.dohErr || '—');
+	if (diag.dohVia) creditsState('cdohstate', 'ok', diag.dohErr ? diag.dohErr : 'ok');
+	else creditsState('cdohstate', diag.dohErr ? 'ko' : 'wait', diag.dohErr ? 'non raggiungibile' : 'verifica…');
+	if (bEl) bEl.textContent = diag.bypass || 'n/d';
+	creditsState('cbypassstate', diag.bypass ? 'ok' : 'wait', diag.bypass ? 'attivo' : 'n/d');
+}
+function renderPreflight(res) {
+	var box = $('preflight');
+	if (!box) return;
+	var h = '<div class="pf-title">COSA MANCA</div>', bad = 0, i, it;
+	for (i = 0; i < res.items.length; i++) {
+		it = res.items[i];
+		if (it.ok) continue;
+		bad++;
+		h += '<div class="pf-row"><b>' + esc(it.label) + '</b>: ' + esc(it.detail || 'ko')
+			+ (it.fix ? '<span class="pf-fix">→ ' + esc(it.fix) + '</span>' : '') + '</div>';
+	}
+	if (!bad) h += '<div class="pf-row pf-ok">✓ tutto pronto</div>';
+	else h += '<div class="pf-row pf-rep">' + esc(res.summary) + '</div>';
+	if (res.report) h += '<div class="pf-rep">report: ' + esc(res.report) + '</div>';
+	box.innerHTML = h;
+}
+function runPreflight(cb) {
+	var box = $('preflight');
+	if (box) {
+		box.className = '';
+		box.innerHTML = '<div class="pf-title">COSA MANCA</div><div class="pf-row">verifica in corso…</div>';
+	}
+	if (preflightBusy) { if (cb) preflightWaiters.push(cb); return; }
+	preflightBusy = true;
+	preflightCheck(null, function (res) {
+		preflightBusy = false;
+		renderPreflight(res);
+		try { if (cb) cb(res); } catch (e) {}
+		var w = preflightWaiters.slice();
+		preflightWaiters = [];
+		for (var i = 0; i < w.length; i++) { try { w[i](res); } catch (e) {} }
 	});
 }
 
@@ -3619,12 +4123,23 @@ function creditsCheck(forceUpdateCheck) {
 	$('chost').textContent = host;
 	creditsState('csitestate', 'wait', 'verifica…');
 
-	siteGet(hostPath('/'), '', function (r) {
+	probeCatalog(true, function (c) {
 		if (screen !== ST.CREDITS) return;
 		$('chost').textContent = (eng.host || SEEDS[0]).replace(/^https:\/\//, '');
-		if (r && r.ok) creditsState('csitestate', 'ok', 'online · ' + (Date.now() - t0) + ' ms');
+		if (c.ok) creditsState('csitestate', 'ok', 'online · ' + (Date.now() - t0) + ' ms');
 		else creditsState('csitestate', 'ko', 'offline (premi Cerca nuovo dominio)');
 	});
+
+	$('cisp').textContent = '—';
+	creditsState('cispstate', 'wait', 'verifica DNS…');
+	renderDohRows();
+	ispBlockCheck(function (msg) {
+		if (screen === ST.CREDITS) creditsState('cispstate', 'wait', msg);
+	}, function (res) {
+		renderIspCard(res);
+		renderDohRows();
+	});
+	runPreflight(function () { renderDohRows(); });
 
 	if (TV.hasBridge()) {
 		$('cproxy').textContent = 'hbchannel · root curl';
