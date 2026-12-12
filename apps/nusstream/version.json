@@ -1,9 +1,9 @@
 {
     "appId":  "org.nusstream.app",
-    "version":  "0.6.8",
-    "ipk":  "org.nusstream.app_0.6.8_all.ipk",
-    "sha256":  "c5c904a11a3a9171c8864d772ecaaf296ef6fe814165f37b467300cab6903f8d",
-    "updatedAt":  "2026-12-12T17:40:38Z",
+    "version":  "0.6.9",
+    "ipk":  "org.nusstream.app_0.6.9_all.ipk",
+    "sha256":  "90a996be69ba1afa3ac91522394d0a4c6df1578d84c5403293b84f2d903381ae",
+    "updatedAt":  "2026-12-12T17:43:51Z",
     "seeds":  [
                   "https://streamingcommunityz.place",
                   "https://streamingcommunityz.dad",
@@ -12,5 +12,5 @@
                   "https://streamingcommunityz.build"
               ],
     "cdn":  "https://cdn.streamingcommunityz.dad/images/",
-    "notes":  "Updater ibrido integrato, fix player Back/Audio, navigazione O(1), cache istantanea e auto-recovery HLS"
+    "notes":  "Proxy streaming a IP fisso, campo proxy nelle impostazioni, pulsante Root (cani.rootmy.tv) e handoff al browser TV"
 }

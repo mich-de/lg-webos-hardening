@@ -5,7 +5,7 @@
 #   .\build.ps1 -NoInstall -Notes "..."     # personalizza le note di rilascio in version.json
 param(
     [switch]$NoInstall,
-    [string]$Notes = "Updater ibrido integrato, fix player Back/Audio, navigazione O(1), cache istantanea e auto-recovery HLS"
+    [string]$Notes = "Proxy streaming a IP fisso, campo proxy nelle impostazioni, pulsante Root (cani.rootmy.tv) e handoff al browser TV"
 )
 
 $ErrorActionPreference = 'Stop'

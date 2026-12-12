@@ -1,5 +1,12 @@
-/* NusStream 0.6.8 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.9 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.9:
+ *   - Pulsante "Root" in Info/Diagnostica: apre https://cani.rootmy.tv/?q=<modello>
+ *     nel browser della TV (deep link verificato: legge ?q= e aggiorna l'URL)
+ *   - Il modello viene dalla stessa lettura getSystemInfo già in cache (diag.dev),
+ *     nessuna chiamata Luna aggiuntiva e nessun verdetto locale inventato
+ *   - Senza modello noto apre la home di cani.rootmy.tv; se la TV non ha un browser
+ *     raggiungibile mostra il toast "Browser non disponibile su questa TV"
  * Novità 0.6.8:
  *   - Proxy a IP FISSO (PC/NAS/Raspberry/router): embed + playlist + segmenti dallo stesso
  *     indirizzo. I token Vixcloud sono legati all'IP, quindi un worker senza IP stabile
@@ -3354,6 +3361,7 @@ document.addEventListener('click', function (e) {
 		if (el.closest && el.closest('#cdombtn')) { creditsFocus = 1; syncCreditsFocus(); manualDomainDiscovery(); return; }
 		if (el.closest && el.closest('#crefresh')) { creditsFocus = 2; syncCreditsFocus(); creditsCheck(true); return; }
 		if (el.closest && el.closest('#cproxybtn')) { creditsFocus = 3; syncCreditsFocus(); apriProxyEdit(); return; }
+		if (el.closest && el.closest('#crootbtn')) { creditsFocus = 4; syncCreditsFocus(); apriRootCheck(); return; }
 		if (el.closest && el.closest('#pesave')) { chiudiProxyEdit(true); return; }
 		if (el.closest && el.closest('#pecancel')) { chiudiProxyEdit(false); return; }
 		if (el.id === 'proxyedit') { chiudiProxyEdit(false); return; }
@@ -3650,7 +3658,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.8';
+var APP_VER = '0.6.9';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [
@@ -3662,7 +3670,7 @@ var UPD_SOURCES_DEFAULT = [
 	{ name: 'GitHub Releases', url: 'https://api.github.com/repos/mich-de/lg-webos-hardening/releases/latest', ghApi: true }
 ];
 
-var creditsFocus = 0; // 0=cupdbtn, 1=cdombtn, 2=crefresh, 3=cclose
+var creditsFocus = 0; // 0=cupdbtn, 1=cdombtn, 2=crefresh, 3=cproxybtn, 4=crootbtn, 5=cclose
 var updState = {
 	checking: false,
 	installing: false,
@@ -4338,6 +4346,8 @@ function renderDevRow(d) {
 			+ (d.ota ? ' · otaId ' + d.ota : '') + (d.board ? ' · ' + d.board : '');
 	}
 	creditsState('cdevstate', d.ota ? 'upd' : 'wait', d.ota ? ('otaId ' + d.ota) : 'otaId n/d');
+	rootModel = d.model || '';
+	syncRootRow();
 }
 /* Etichetta "webOS <sdkVersion> · Chromium <n>" letta a runtime (niente testo fisso) */
 function syncVerLabel() {
@@ -4409,8 +4419,9 @@ function creditsCheck(forceUpdateCheck) {
 	renderUpdaterCard();
 	if (forceUpdateCheck || !updState.checkedOnce) checkForUpdates(false);
 }
-var CREDITS_BTNS = ['cupdbtn', 'cdombtn', 'crefresh', 'cproxybtn', 'cclose'];
+var CREDITS_BTNS = ['cupdbtn', 'cdombtn', 'crefresh', 'cproxybtn', 'crootbtn', 'cclose'];
 var peEditOn = false;
+var rootModel = '';
 
 /* ---------------- Proxy streaming: indirizzo impostabile dalla TV ---------------- */
 function proxyShort(v) {
@@ -4459,6 +4470,20 @@ function chiudiProxyEdit(save) {
 	showAppToast(n ? ('Proxy streaming: ' + proxyShort(n)) : 'Proxy streaming disattivato', false);
 	if (screen === ST.CREDITS) creditsCheck(false);
 }
+/* ---------------- Root: verifica sul sito ufficiale, nel browser della TV ---------------- */
+function syncRootRow() {
+	if (!rootModel && diag.dev && diag.dev.model) rootModel = diag.dev.model;
+	var el = $('crootval');
+	if (el) el.textContent = (rootModel || 'verifica') + ' ↗';
+}
+/* Nessun verdetto locale: passa solo il modello e lascia giudicare cani.rootmy.tv */
+function apriRootCheck() {
+	syncRootRow();
+	var url = 'https://cani.rootmy.tv/' + (rootModel ? ('?q=' + encodeURIComponent(rootModel)) : '');
+	openInTvBrowser(url, function (ok) {
+		if (!ok) showAppToast('Browser non disponibile su questa TV', true);
+	});
+}
 function syncCreditsFocus() {
 	for (var i = 0; i < CREDITS_BTNS.length; i++) {
 		var el = $(CREDITS_BTNS[i]);
@@ -4477,6 +4502,7 @@ function apriCredits() {
 	creditsFocus = 0;
 	syncCreditsFocus();
 	syncProxyRow();
+	syncRootRow();
 	creditsCheck(false);
 	setHint(HINTS.credits);
 }
@@ -4506,6 +4532,7 @@ function keyCredits(k) {
 		else if (creditsFocus === 1) manualDomainDiscovery();
 		else if (creditsFocus === 2) creditsCheck(true);
 		else if (creditsFocus === 3) apriProxyEdit();
+		else if (creditsFocus === 4) apriRootCheck();
 		else chiudiCredits();
 		return;
 	}
