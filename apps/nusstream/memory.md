@@ -2,16 +2,16 @@
 
 ## Cos'è
 App webOS LG (TV, webOS 5.6.2) che fa da client per StreamingCommunity, UI stile Netflix.
-- Source: `app/{appinfo.json,index.html,main.css,main.js,images/}` — vanilla JS ES5 (target Chromium 79), 867 righe main.js, 190 main.css.
-- id app: `org.nusstream.app`, versione in `app/appinfo.json` (0.4.5).
-- Zero framework/bundler: `main.js` è sorgente non minificata.
+- Source: `app/{appinfo.json,index.html,main.css,main.js,oscar.js,hls.min.js,images/}` — vanilla JS ES5 (target reale Chromium 68 su webOS 5.6).
+- id app: `org.nusstream.app`, versione in `app/appinfo.json` (`0.6.0`), manifesto updater in `version.json`.
+- Zero framework/bundler: `main.js` è sorgente non minificata (minificata da `ares-package` con terser nell'ipk).
 
-## Dominio StreamingCommunity (instabile)
-- Il sito cambia dominio ogni poche settimane. Stato 18/11/2026: `https://streamingcommunityz.dad` (app_url + `cdn.streamingcommunityz.dad`).
-- I vecchi `.nexus/.day/.rip/.shiksha/.taxi/build` **non risolvono più** (DNS bloccato/NXDOMAIN dalla LAN): non rimetterli come unico seed.
-- Embed player: host `vixcloud.cc` (prima `.co`, ora morto). L'app non hardcoda l'host: regex generica su `/embed/\d+`.
-- `siteGet` ha self-heal: se l'host salvato in localStorage (`nusstream.net`, `confirmed:true`) non risponde, azzera `confirmed`, riporta `cdn` a `CDN0` e ri-walka `SEEDS`.
-- Aggiornamento automatico: `.github/workflows/nusstream-update.yml` (cron 05:00) + `apps/nusstream/tools/update_domains.mjs` (probe TLD, riscrive SEEDS/CDN0, bump patch, `ares-package`, commit ipk). Dry-run locale: `node tools/update_domains.mjs --dry-run`.
+## Dominio StreamingCommunity & Updater Ibrido
+- Il sito cambia dominio ogni poche settimane. Stato attuale seed primario: `https://streamingcommunityz.dad` (`cdn.streamingcommunityz.dad`).
+- Embed player Vixcloud: su TV webOS `embedGet()` usa direttamente `PalmServiceBridge` → `luna://org.webosbrew.hbchannel.service/exec` (`curl -sL -e <Referer>`), quindi funziona **senza alcun demone esterno**; su PC/fallback usa `tv/refproxy/refproxy.py` (`127.0.0.1:8897`) o iframe.
+- `siteGet` ha discovery single-flight anti-parked su 30 TLD in batch da 3 + fallback `curl` root (segue redirect cross-domain senza blocchi CORS) + pulsante manuale **🌐 Cerca nuovo dominio** in *Info & Update*.
+- **Updater ibrido in-app**: check silenzioso 4s dopo la Home + sezione *Info & Update* (controlla PC LAN `:8081`, Brume NAS `192.168.188.56:8080/nusstream/version.json`, GitHub Raw `apps/nusstream/version.json` e GitHub Releases; per repo GitHub privato supporta token opzionale in `/media/developer/nusstream/github.token`). Download IPK in `/tmp/nusstream-update.ipk`, verifica magic `!<arch>` + `sha256sum`, installazione detached `setsid` via `com.webos.appInstallService/dev/install` e rilancio automatico.
+- Automazione CI: `.github/workflows/nusstream-update.yml` (cron 04:00 UTC + dispatch manuale) + `apps/nusstream/tools/update_domains.mjs` (aggiorna `SEEDS`, `CDN0`, `APP_VER`, `index.html`, `appinfo.json`).
 
 ## Accesso TV
 - IP: `192.168.188.80` (DHCP fissa finora). PC dev: `192.168.188.81`.

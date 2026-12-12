@@ -20,14 +20,19 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, '..', 'app');
 const MAIN_JS = path.join(APP_DIR, 'main.js');
+const INDEX_HTML = path.join(APP_DIR, 'index.html');
 const APPINFO = path.join(APP_DIR, 'appinfo.json');
 const DRY = process.argv.includes('--dry-run');
 
-const UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.79 Safari/537.36';
-const TIMEOUT = 12000;
+const UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36';
+const TIMEOUT = 10000;
 
 /* TLD noti/storici del dominio: il primo che risponde vince. */
-const TLDS = ['dad', 'store', 'one', 'build', 'day', 'nexus', 'space', 'vip', 'top', 'click', 'win', 'cool', 'life', 'monster', 'site', 'online', 'cloud', 'rest'];
+const TLDS = [
+  'dad', 'store', 'one', 'build', 'ltd', 'pro', 'live', 'club', 'buzz', 'sbs',
+  'cfd', 'quest', 'hair', 'mom', 'cyou', 'icu', 'fun', 'xyz', 'day', 'nexus',
+  'space', 'vip', 'top', 'click', 'win', 'cool', 'life', 'monster', 'site', 'online', 'cloud', 'rest'
+];
 const BASE = 'https://streamingcommunityz.';
 
 function log(...a) { console.log(...a); }
@@ -166,12 +171,25 @@ function setOutput(changed) {
   const appinfoSrc = fs.readFileSync(APPINFO, 'utf8');
   const { next, out: appinfoOut } = bumpPatch(appinfoSrc);
   out = out.replace(/^\/\* NusStream \d+\.\d+\.\d+/, `/* NusStream ${next}`);
+  out = out.replace(/var APP_VER = '\d+\.\d+\.\d+';/, `var APP_VER = '${next}';`);
+
+  let indexOut = null;
+  if (fs.existsSync(INDEX_HTML)) {
+    indexOut = fs.readFileSync(INDEX_HTML, 'utf8')
+      .replace(/(<span class="cver" id="cver">)\d+\.\d+\.\d+(<\/span>)/, `$1${next}$2`);
+    const cdnHostMatch = /^https?:\/\/([^/]+)/.exec(cdn);
+    if (cdnHostMatch) {
+      indexOut = indexOut.replace(/<link rel="dns-prefetch" href="\/\/[^"]+">/, `<link rel="dns-prefetch" href="//${cdnHostMatch[1]}">`);
+    }
+  }
 
   log('versione  :', next);
 
   if (!DRY) {
     fs.writeFileSync(MAIN_JS, out);
     fs.writeFileSync(APPINFO, appinfoOut);
+    if (indexOut) fs.writeFileSync(INDEX_HTML, indexOut);
   }
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${next}\n`);
   setOutput(true);
 })();

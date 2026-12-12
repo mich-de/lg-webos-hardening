@@ -1,4 +1,28 @@
-# NuStream (v0.4.5) & Canali Italia (v0.2.1) — Handover
+# NuStream (v0.6.0) & Canali Italia (v0.2.1) — Handover
+
+## Novità NuStream v0.6.0 (Velocità, Stabilità & Updater Ibrido)
+
+1. **Updater Ibrido In-App + Workflow CI**:
+   - Verifica silenziosa all'avvio (4s dopo la Home, non bloccante) con badge verde su **Info & Update** nella sidebar e toast discreto.
+   - Sorgenti in cascata: **PC LAN** (`:8081`), **Brume NAS** (`192.168.188.56:8080/nusstream/version.json`), **GitHub Raw** (`apps/nusstream/version.json`) e **GitHub Releases API** (con supporto token opzionale in `/media/developer/nusstream/github.token` per repo privato).
+   - Installazione 1-click da telecomando: download in `/tmp/nusstream-update.ipk`, controllo header `!<arch>` + verifica integrità `sha256sum`, installazione con script `setsid` tramite `com.webos.appInstallService/dev/install` e riavvio automatico dell'app con toast nativo webOS.
+   - Pulsante **🌐 Cerca nuovo dominio** direttamente in-app: scansiona 30 TLD in batch paralleli + fallback `curl` root per seguire redirect cross-domain senza dipendere dal PC.
+   - `build.ps1` genera automaticamente `apps/nusstream/version.json` (con SHA-256, `seeds` e `cdn`); aggiunto `.github/workflows/nusstream-update.yml`.
+
+2. **Stabilità Player, Rete e Ciclo di Vita**:
+   - **Fix crash tasto Back nel player**: corretto riferimento nullo `$('pinfo')` → `$('pplot')` che impediva l'uscita dal player col tasto Back del telecomando.
+   - **Fix crash drawer Audio/Sottotitoli**: corretto `ReferenceError: d is not defined` in `renderTracksDrawer()`.
+   - **Fix Riprendi Serie TV**: in scheda Dettaglio ora rileva l'ultimo episodio effettivamente in corso (`RIPRENDI Sx:Ey · mm:ss`) invece di ripartire sempre da `S1:E1`.
+   - **Zero-Daemon Vixcloud Referer (`hbchannel/exec`)**: `embedGet()` usa direttamente `curl -e <Referer>` tramite `PalmServiceBridge` (`org.webosbrew.hbchannel.service/exec`), eliminando il single-point-of-failure del demone `refproxy :8897` (incluso comunque in `tv/refproxy/refproxy.py` come fallback/dev).
+   - **Single-flight discovery & anti-parked**: evita tempeste di XHR parallele all'avvio quando il dominio cambia e valida il payload StreamingCommunity prima di salvare l'host in `localStorage`.
+   - **Auto-recovery HLS**: gestione automatica errori fatali `NETWORK_ERROR` (3 retry + rinnovo token Vixcloud scaduto) e `MEDIA_ERROR` (`recoverMediaError` + `swapAudioCodec`) prima del fallback a iframe; rimosso thrashing su `LEVEL_SWITCHED`.
+   - **Navigazione completa player da telecomando**: barra opzioni superiore (`Esci`, `Salta sigla`, `Episodi`, `Audio & Sottotitoli`) e popup `Prossimo episodio` navigabili via D-pad, scorciatoia tasto **Verde (404)** per il drawer Episodi, gestione standby `visibilitychange`.
+
+3. **Velocità & Prestazioni (Chromium 68 / Cortex-A55)**:
+   - **Navigazione D-pad O(1)**: spostamento focus senza ricostruzione `innerHTML` in Home, Catalogo/Filtri, Episodi, Tastiera Ricerca ed Editor Profilo + filtro anti-flood su key-repeat.
+   - **Cache LRU/TTL in memoria + Snapshot Home (`localStorage`)**: apertura istantanea (0 ms) della Home all'avvio (stale-while-revalidate), prefetch automatico scheda Dettaglio al focus e prefetch episodi Stagione attiva.
+   - **Avvio riproduzione parallelo + Preload idle**: `hls.min.js` precaricato in idle dopo la Home; `resolveStream` ed `ensureHls` eseguiti in parallelo; seek rapido cumulativo (`playerSeek` con badge visivo) senza tempeste di abort segmenti HLS.
+   - **Cambio profilo istantaneo** senza `location.reload()`, rimozione `filter: blur()` su `#dback` e `scroll-behavior: smooth` su `#main`, fallback `gap` completi per Chromium 68.
 
 ## Novità NuStream v0.4.5 (fix "app non funziona")
 1. **Domini aggiornati**: `SEEDS` = `streamingcommunityz.dad` (canonico) + `.store/.one/.build`, `CDN0` = `cdn.streamingcommunityz.dad/images/`. I vecchi `.nexus/.day/.rip/.shiksha/.taxi` sono morti (nome non risolto).

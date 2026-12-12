@@ -1,0 +1,15 @@
+{
+    "appId":  "org.nusstream.app",
+    "version":  "0.6.0",
+    "ipk":  "org.nusstream.app_0.6.0_all.ipk",
+    "sha256":  "5df449722346c4cb58f4780205b222889ca7a5d2be83c7cd9c05a870fc230754",
+    "updatedAt":  "2026-12-12T14:45:32Z",
+    "seeds":  [
+                  "https://streamingcommunityz.dad",
+                  "https://streamingcommunityz.store",
+                  "https://streamingcommunityz.one",
+                  "https://streamingcommunityz.build"
+              ],
+    "cdn":  "https://cdn.streamingcommunityz.dad/images/",
+    "notes":  "Updater ibrido integrato, fix player Back/Audio, navigazione O(1), cache istantanea e auto-recovery HLS"
+}

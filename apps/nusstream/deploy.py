@@ -6,8 +6,9 @@ APPDIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(APPDIR))
 from tvrun import run
 
-HOST = "192.168.188.80"
-PC_FALLBACK = "192.168.188.81"
+import os
+HOST = os.environ.get("TV_IP", "192.168.188.74")
+PC_FALLBACK = os.environ.get("PC_IP", "192.168.188.81")
 
 def detect_pc_ip(host, port=23, timeout=2.0):
     """IP LAN del PC che la TV puo' raggiungere: sorgente del socket verso la TV."""
@@ -27,16 +28,21 @@ def detect_pc_ip(host, port=23, timeout=2.0):
 PC = detect_pc_ip(HOST)
 print(f"PC IP: {PC}")
 ipk = sys.argv[1]
-url = f"http://{PC}:8081/nusstream/{ipk}"
+urls = [
+    f"http://{PC}:8081/apps/nusstream/{ipk}",
+    f"http://{PC}:8081/nusstream/{ipk}",
+    f"http://{PC}:8081/{ipk}",
+]
 
 def tv(cmd, wait=3.0):
     out = run(HOST, cmd, wait)
     print(out.strip())
     return out
 
-# 1) scarica ipk dal PC
-print(f"== wget {url} ==")
-tv(f"rm -f /tmp/nusstream.ipk; wget -q -T 30 -O /tmp/nusstream.ipk {url}; ls -l /tmp/nusstream.ipk", wait=8)
+# 1) scarica ipk dal PC (compatibile con server :8081 avviato da root repo, apps/ o apps/nusstream/)
+print(f"== wget {ipk} da {PC}:8081 ==")
+dl_chain = " || ".join([f"wget -q -T 20 -O /tmp/nusstream.ipk {u}" for u in urls])
+tv(f"rm -f /tmp/nusstream.ipk; ({dl_chain}); ls -l /tmp/nusstream.ipk", wait=8)
 
 # 2) installa (luna appInstallService, subscribe) — poi verifica md5 dei file installati
 print("== install ==")

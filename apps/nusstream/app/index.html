@@ -39,9 +39,12 @@
         <svg class="nav-ico" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
         <span class="nav-label">La mia lista</span>
       </div>
-      <div class="nav-item" data-nav="credits" role="button" aria-label="Info e credits">
-        <svg class="nav-ico" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
-        <span class="nav-label">Info e credits</span>
+      <div class="nav-item" data-nav="credits" role="button" aria-label="Info e aggiornamenti">
+        <span class="nav-ico-wrap">
+          <svg class="nav-ico" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+          <i id="nav-upd-dot" class="hidden"></i>
+        </span>
+        <span class="nav-label">Info &amp; Update<em id="nav-upd-pill" class="hidden">NUOVO</em></span>
       </div>
       <div class="nav-item" data-nav="profiles" role="button" aria-label="Profili">
         <svg class="nav-ico" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
@@ -185,6 +188,7 @@
         <div id="ptimertrack"><div id="pbuffer"></div><div id="ptimer"></div></div>
       </div>
 
+      <div id="pseekbadge" class="hidden"></div>
       <div id="playmsg" class="hidden"></div>
     </div>
 
@@ -214,11 +218,11 @@
       </div>
     </div>
 
-    <!-- Info & Credits -->
+    <!-- Info, Diagnostica & Updater -->
     <div id="creditsview" class="hidden">
       <div id="chead">
         <div id="cbrand">Nus<span>Stream</span></div>
-        <div id="cmeta"><span class="cver" id="cver">0.0.0</span><span class="cdotdot">·</span><span>org.nusstream.app</span><span class="cdotdot">·</span><span>webOS 5 / Chromium 79</span></div>
+        <div id="cmeta"><span class="cver" id="cver">0.6.0</span><span class="cdotdot">·</span><span>org.nusstream.app</span><span class="cdotdot">·</span><span>webOS 5 / Chromium 68</span></div>
       </div>
 
       <div id="cstatus">
@@ -228,33 +232,50 @@
           <div class="cstate wait" id="csitestate">verifica…</div>
         </div>
         <div class="ccard">
-          <div class="clabel">PROXY PLAYER</div>
+          <div class="clabel">MOTORE STREAM</div>
           <div class="cvalue" id="cproxy">—</div>
           <div class="cstate wait" id="cproxystate">verifica…</div>
         </div>
+        <div class="ccard">
+          <div class="clabel">AGGIORNAMENTI</div>
+          <div class="cvalue" id="cupdver">—</div>
+          <div class="cstate wait" id="cupdstate">verifica…</div>
+        </div>
+      </div>
+
+      <div id="cupdbox" class="hidden">
+        <div id="cupdhead">
+          <div id="cupdtitle">Aggiornamento disponibile</div>
+          <div id="cupdsrc"></div>
+        </div>
+        <div id="cupdnotes"></div>
+        <div id="cupdbar" class="hidden"><i id="cupdprog"></i></div>
+      </div>
+
+      <div id="cfooter">
+        <div id="cupdbtn" class="cbtn" role="button" aria-label="Controlla o installa aggiornamento">↻ Controlla aggiornamenti</div>
+        <div id="cdombtn" class="cbtn" role="button" aria-label="Cerca nuovo dominio StreamingCommunity">🌐 Cerca nuovo dominio</div>
+        <div id="crefresh" class="cbtn" role="button" aria-label="Ricontrolla stato">↻ Verifica stato</div>
+        <div id="cclose" class="cbtn" role="button" aria-label="Chiudi info">✕ Chiudi (Back)</div>
       </div>
 
       <div id="clists">
         <div class="cblock">
-          <div class="cblock-title">CREDITS</div>
+          <div class="cblock-title">SISTEMA &amp; CREDITS</div>
           <div class="crow"><span>Autore</span><b>mich-de</b></div>
-          <div class="crow"><span>Repository</span><b>github.com/mich-de/lg-webos-hardening</b></div>
+          <div class="crow"><span>Updater Ibrido</span><b>GitHub + LAN (:8081 / NAS :8080) + Auto-TLD</b></div>
           <div class="crow"><span>Catalogo</span><b>StreamingCommunity · non affiliato</b></div>
-          <div class="crow"><span>Player HLS</span><b>hls.js · Apache-2.0</b></div>
-          <div class="crow"><span>Icone</span><b>SVG inline</b></div>
-          <div class="crow"><span>Proxy player</span><b>tv/refproxy · Python + curl</b></div>
+          <div class="crow"><span>Player HLS</span><b>hls.js + auto-recovery + root curl</b></div>
+          <div class="crow"><span>Repository</span><b>github.com/mich-de/lg-webos-hardening</b></div>
         </div>
         <div class="cblock">
           <div class="cblock-title">NOTE</div>
-          <div class="ctext">Client personale per uso privato: NusStream non ospita né distribuisce contenuti. Metadati e flussi arrivano dai servizi di terze parti elencati sopra. Il proxy serve solo a inviare l'header Referer richiesto dal player.</div>
+          <div class="ctext">Client personale per uso privato: NusStream non ospita né distribuisce contenuti. L'updater verifica in automatico GitHub e la rete locale (PC :8081 o Brume NAS :8080) e può riscoprire i nuovi domini del catalogo direttamente dalla TV senza bisogno del PC.</div>
         </div>
       </div>
-
-      <div id="cfooter">
-        <div id="crefresh" role="button" aria-label="Ricontrolla stato">↻ Ricontrolla</div>
-        <div id="cclose" role="button" aria-label="Chiudi info">✕ Chiudi (Back)</div>
-      </div>
     </div>
+
+    <div id="app-toast" class="app-toast" aria-live="polite"></div>
 
     <!-- Barra comandi inferiore -->
     <footer id="hint">
