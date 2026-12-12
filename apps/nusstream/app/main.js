@@ -1,5 +1,9 @@
-/* NusStream 0.6.4 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.5 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.5:
+ *   - Diagnostica onesta: proxy n/d sulla TV (127.0.0.1 è la TV), niente "serve VPN"
+ *   - ispBlockCheck: unknown senza root/curl; verdetto "unreachable" per dominio morto
+ *   - Preflight: testi proxy/hbchannel/isp/catalog corretti
  * Novità 0.6.4:
  *   - SEEDS: streamingcommunityz.place come dominio primario
  *   - Bypass: traccia anche i fetch XHR reali ("non necessario (XHR ok)")
@@ -335,11 +339,11 @@ var TV = (function () {
 })();
 
 /* Stato condiviso della diagnostica di rete (visibile in Info & Diagnostica) */
-var diag = { dohVia: '', dohMs: 0, dohIp: '', dohErr: '', bypass: '', hbcErr: '' };
+var diag = { dohVia: '', dohMs: 0, dohIp: '', dohErr: '', bypass: '', hbcErr: '', dev: null };
 
 /* ---------------- Motore Rete & Auto-Discovery Domini ---------------- */
 var TLDS_ALL = [
-	'dad', 'store', 'one', 'build', 'ltd', 'pro', 'live', 'club', 'buzz', 'sbs',
+	'place', 'dad', 'store', 'one', 'build', 'ltd', 'pro', 'live', 'club', 'buzz', 'sbs',
 	'cfd', 'quest', 'hair', 'mom', 'cyou', 'icu', 'fun', 'xyz', 'space', 'vip',
 	'top', 'click', 'win', 'cool', 'life', 'monster', 'site', 'online', 'cloud', 'rest'
 ];
@@ -609,12 +613,12 @@ function ispClassify(direct, resolved) {
 	function resp(c) { return c >= 400 && c < 600; }
 	if (good(direct)) return 'ok';
 	if (good(resolved) && (!direct || resp(direct))) return 'isp-dns-block';
-	if (!direct && !resolved) return 'tcp-block-or-down';
+	if (!direct && !resolved) return 'unreachable';
 	if (resp(direct) && !resolved) return 'ok';
-	return 'tcp-block-or-down';
+	return 'unreachable';
 }
 
-/* Verdetto unico condiviso: ok | dns-hijack | isp-dns-block | nxdomain | tcp-block-or-down */
+/* Verdetto unico condiviso: ok | dns-hijack | isp-dns-block | nxdomain | unreachable | unknown */
 var ispRunning = false, ispWaiters = [], ispLast = null;
 function ispBlockCheck(onProgress, cb) {
 	if (ispRunning) { ispWaiters.push(cb); return; }
@@ -660,16 +664,6 @@ function ispBlockCheck(onProgress, cb) {
 				rec.verdict = 'dns-hijack';
 			}
 			if (!rec.ips.length || rec.verdict === 'dns-hijack' || rec.verdict === 'nxdomain') { out.push(rec); after(); return; }
-			if (!TV.hasBridge()) {
-				/* Browser: CORS impedisce la prova reale → non dichiariamo blocchi inesistenti */
-				netGet('https://' + h + '/', '', function (r) {
-					rec.code = (r && r.status) || 0;
-					if (!rec.code) { rec.detail = 'raggiungibilità non verificabile (CORS)'; }
-					out.push(rec);
-					after();
-				}, 4000);
-				return;
-			}
 			var ip = firstSaneIp(rec.ips), code = '%{http_code}';
 			var uaArg = ' -A ' + TV.q(TV.UA);
 			var cmd = 'D=$(curl -sS -m 5' + uaArg + ' -o /dev/null -w \'' + code + '\' ' + TV.q('https://' + h + '/') + ' 2>/dev/null || echo 000); ';
@@ -694,7 +688,26 @@ function ispBlockCheck(onProgress, cb) {
 			next();
 		}
 	}
-	next();
+	/* Verdetto reale solo con root+curl: senza shell non si può misurare nulla (CORS) */
+	if (!TV.hasBridge()) {
+		done({
+			verdict: 'unknown', ok: false, okCount: 0, unknownCount: 0, reason: 'no-shell',
+			detail: 'non verificabile senza root/curl (CORS)', hosts: []
+		});
+		return;
+	}
+	prog('Shell root: verifica curl…');
+	TV.exec('command -v curl || command -v wget', 5000, function (r) {
+		var bin = (r && r.ok) ? String(r.out || '').replace(/^\s+|\s+$/g, '') : '';
+		if (!bin) {
+			done({
+				verdict: 'unknown', ok: false, okCount: 0, unknownCount: 0, reason: 'no-shell',
+				detail: 'non verificabile senza root/curl (CORS)', hosts: []
+			});
+			return;
+		}
+		next();
+	});
 }
 
 /* Auto-discovery completa (usata sia dal self-heal automatico sia dal pulsante in Info & Update) */
@@ -820,9 +833,9 @@ function hostPath(path, qs) {
  * Su TV webOS usiamo direttamente il bridge root hbchannel (curl -e Referer, zero demoni esterni!).
  * Su PC / fallback usiamo refproxy locale (http://127.0.0.1:8897) e infine XHR diretto. */
 var LS_PROXY = 'nusstream.proxy';
-var PROXY_DEF = 'http://127.0.0.1:8897/';
+var PROXY_DEF = 'http://127.0.0.1:8897/'; /* default solo FUORI dalla TV: sulla TV 127.0.0.1 è la TV stessa */
 function proxyBase() {
-	var p = lsGet(LS_PROXY, PROXY_DEF);
+	var p = lsGet(LS_PROXY, TV.hasBridge() ? '' : PROXY_DEF);
 	return (typeof p === 'string' && p) ? p : '';
 }
 function embedGet(emb, cb) {
@@ -3491,7 +3504,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.4';
+var APP_VER = '0.6.5';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [
@@ -3880,7 +3893,7 @@ function manualDomainDiscovery() {
 			var ispBlocked = !!(ispLast && ispLast.res && ispLast.res.verdict === 'isp-dns-block');
 			creditsState('csitestate', 'ko', ispBlocked ? 'DNS ISP bloccato: serve bypass DoH' : 'nessun dominio raggiungibile');
 			showAppToast(ispBlocked
-				? 'Il DNS dell\'ISP blocca StreamingCommunity: serve root (Homebrew Channel) per il bypass DoH, oppure una VPN.'
+				? 'Il DNS dell\'ISP blocca StreamingCommunity: serve root (Homebrew Channel) per il bypass DoH.'
 				: 'Nessun dominio StreamingCommunity trovato sulla rete.', true, 6500);
 		}
 	});
@@ -3919,8 +3932,16 @@ function preflightSummary(items) {
 	if (!bad.length) return 'preflight: tutto ok';
 	return 'preflight: ' + bad.join(' ko, ') + ' ko, resto ok';
 }
-function preflightReport(items) {
-	var lines = ['NusStream v' + APP_VER + ' preflight', preflightSummary(items), ''], i, it;
+function preflightReport(items, dev) {
+	var d = dev || diag.dev || {};
+	var head = [
+		'model=' + (d.model || 'n/d'),
+		'fw=' + (d.fw || 'n/d'),
+		'otaId=' + (d.ota || 'n/d'),
+		'board=' + (d.board || 'n/d'),
+		''
+	];
+	var lines = head.concat(['NusStream v' + APP_VER + ' preflight', preflightSummary(items), '']), i, it;
 	for (i = 0; i < items.length; i++) {
 		it = items[i];
 		lines.push((it.ok ? '[ok] ' : '[ko] ') + it.id + ' — ' + it.label + ': ' + (it.detail || '')
@@ -3938,15 +3959,17 @@ function preflightCheck(onProgress, cb) {
 	function finish() {
 		var all = true, i;
 		for (i = 0; i < items.length; i++) if (!items[i].ok) { all = false; break; }
-		preflightPath = '';
-		if (TV.hasBridge()) {
-			var b64 = b64enc(preflightReport(items));
-			if (b64) {
-				TV.exec('printf "%s" ' + TV.q(b64) + ' | base64 -d > /tmp/nusstream-preflight.txt', 8000, function () {});
-				preflightPath = '/tmp/nusstream-preflight.txt';
+		devInfo(function (d) {
+			preflightPath = '';
+			if (TV.hasBridge()) {
+				var b64 = b64enc(preflightReport(items, d));
+				if (b64) {
+					TV.exec('printf "%s" ' + TV.q(b64) + ' | base64 -d > /tmp/nusstream-preflight.txt', 8000, function () {});
+					preflightPath = '/tmp/nusstream-preflight.txt';
+				}
 			}
-		}
-		cb({ ok: all, items: items, summary: preflightSummary(items), report: preflightPath });
+			cb({ ok: all, items: items, summary: preflightSummary(items), report: preflightPath, dev: d });
+		});
 	}
 	function stepHb() {
 		var bridge = TV.hasBridge();
@@ -3961,8 +3984,9 @@ function preflightCheck(onProgress, cb) {
 			var ok = !!(r && r.ok && String(r.out).indexOf('ok') >= 0);
 			var err = (r && r.err) ? String(r.err) : '';
 			if (!ok && err) diag.hbcErr = err;
-			add('hbchannel', 'Homebrew Channel', ok,
-				ok ? 'exec attivo' : ('exec non disponibile' + (err ? ': ' + err : '')),
+			var det = ok ? 'exec attivo' : ('exec non disponibile' + (err ? ': ' + err : ''));
+			if (!ok && /timeout/i.test(err)) det = 'HBC registrato ma non risponde (root non attivo?)';
+			add('hbchannel', 'Homebrew Channel', ok, det,
 				'Installa/avvia Homebrew Channel (org.webosbrew.hbchannel)');
 			stepShell();
 		});
@@ -4011,26 +4035,29 @@ function preflightCheck(onProgress, cb) {
 		prog('preflight: blocco ISP…');
 		ispBlockCheck(null, function (res) {
 			ispRes = res;
-			var v = res.verdict, det = v;
+			var v = res.verdict, det = v, fix = 'Verifica DNS/router o attiva il bypass DoH (root)';
 			if (v === 'isp-dns-block') det = 'DNS ISP bloccato (bypass DoH/--resolve pronto)';
 			else if (v === 'dns-hijack') det = 'DNS ISP alterato (IP privato/0.0.0.0)';
 			else if (v === 'nxdomain') det = 'dominio inesistente';
-			else if (v === 'tcp-block-or-down') det = 'IP/porta bloccati';
-			else if (v === 'unknown') det = 'non verificabile (DoH non raggiungibile)';
-			else det = 'ok';
-			add('isp', 'Blocco ISP', v === 'ok' || v === 'isp-dns-block', det,
-				v === 'tcp-block-or-down' ? 'IP bloccati dall ISP: serve VPN' : 'Verifica DNS/router o attiva il bypass DoH (root)');
+			else if (v === 'unreachable') {
+				det = 'non raggiungibile dalla TV (dominio morto o non raggiungibile — non necessariamente ISP)';
+				fix = 'Dominio morto/non raggiungibile: usa "Cerca nuovo dominio"';
+			} else if (v === 'unknown') {
+				det = res.reason === 'no-shell' ? 'non verificabile senza root/curl (CORS)' : 'non verificabile (DoH non raggiungibile)';
+				fix = 'serve root/curl per verificare';
+			} else det = 'ok';
+			add('isp', 'Blocco ISP', v === 'ok' || v === 'isp-dns-block', det, fix);
 			stepProxy();
 		});
 	}
 	function stepProxy() {
 		var pb = proxyBase();
-		if (!pb) { add('proxy', 'refproxy PC', true, 'non configurato (skip)', ''); stepCatalog(); return; }
+		if (!pb) { add('proxy', 'refproxy', true, 'non configurato (usa hbchannel)', ''); stepCatalog(); return; }
 		if (pb.charAt(pb.length - 1) !== '/') pb += '/';
 		prog('preflight: refproxy…');
 		netGet(pb + 'ping', '', function (r) {
-			add('proxy', 'refproxy PC (' + pb.replace(/^https?:\/\//, '').replace(/\/$/, '') + ')', !!(r && r.ok),
-				(r && r.ok) ? 'online' : 'offline', 'refproxy non attivo sul PC (porta 8897)');
+			add('proxy', 'refproxy (' + pb.replace(/^https?:\/\//, '').replace(/\/$/, '') + ')', !!(r && r.ok),
+				(r && r.ok) ? 'online' : 'offline', 'refproxy non attivo sul host configurato (porta 8897)');
 			stepCatalog();
 		}, 4000);
 	}
@@ -4039,9 +4066,10 @@ function preflightCheck(onProgress, cb) {
 		var v = ispRes ? ispRes.verdict : '';
 		var fix = 'Usa "Cerca nuovo dominio" o verifica la rete';
 		if (v === 'isp-dns-block') fix = 'DNS ISP bloccato, bypass DoH attivo';
-		else if (v === 'tcp-block-or-down') fix = 'IP bloccati dall ISP: serve VPN';
+		else if (v === 'unreachable') fix = 'Dominio morto/non raggiungibile: cerca un nuovo dominio';
 		else if (v === 'dns-hijack') fix = 'DNS ISP alterato: serve root per il bypass DoH';
 		else if (v === 'nxdomain') fix = 'Dominio non registrato: cerca un nuovo dominio';
+		else if (v === 'unknown') fix = 'serve root/curl per verificare';
 		probeCatalog(false, function (c) {
 			add('catalog', 'Catalogo StreamingCommunity', c.ok,
 				c.ok ? ('online · ' + (c.host || '')) : 'offline', fix);
@@ -4055,8 +4083,8 @@ var ISP_TXT = {
 	'dns-hijack': 'DNS ISP alterato (0.0.0.0)',
 	'isp-dns-block': 'DNS ISP bloccato → bypass DoH attivo',
 	'nxdomain': 'dominio inesistente',
-	'tcp-block-or-down': 'IP/porta bloccati (serve VPN)',
-	'unknown': 'non verificabile (DoH non raggiungibile)'
+	'unreachable': 'non raggiungibile dalla TV',
+	'unknown': 'non verificabile (serve root/curl)'
 };
 function renderIspCard(res) {
 	var vEl = $('cisp'), sEl = $('cispstate');
@@ -4125,6 +4153,46 @@ function creditsState(id, kind, text) {
 	el.className = 'cstate ' + kind;
 	el.textContent = text;
 }
+/* Identità dispositivo (una sola lettura, cache in diag.dev) */
+var devBusy = false, devWaiters = [];
+function devInfo(cb) {
+	if (diag.dev && diag.dev.done) { cb(diag.dev); return; }
+	if (devBusy) { devWaiters.push(cb); return; }
+	devBusy = true;
+	function fin(d) {
+		diag.dev = d;
+		devBusy = false;
+		try { cb(d); } catch (e) {}
+		var w = devWaiters.slice();
+		devWaiters = [];
+		for (var i = 0; i < w.length; i++) { try { w[i](d); } catch (e) {} }
+	}
+	if (!TV.hasBridge()) { fin({ done: true, err: 'no-bridge' }); return; }
+	TV.luna('luna://com.webos.service.tv.systemproperty/getSystemInfo', {
+		keys: ['modelName', 'firmwareVersion', 'otaId', 'sdkVersion', 'boardType'], subscribe: false
+	}, 6000, function (r) {
+		var d = (r && r.ok && r.data) ? r.data : null;
+		if (!d) { fin({ done: true, err: String((r && r.err) || 'errore') }); return; }
+		fin({
+			done: true,
+			model: String(d.modelName || ''), fw: String(d.firmwareVersion || ''),
+			ota: String(d.otaId || ''), board: String(d.boardType || ''), sdk: String(d.sdkVersion || '')
+		});
+	});
+}
+function renderDevRow(d) {
+	var el = $('cdev');
+	if (!d || d.err || !TV.hasBridge()) {
+		if (el) el.textContent = 'non disponibile (' + ((d && d.err) || 'no-bridge') + ')';
+		creditsState('cdevstate', 'wait', 'non disponibile');
+		return;
+	}
+	if (el) {
+		el.textContent = (d.model || '?') + ' · fw ' + (d.fw || '?')
+			+ (d.ota ? ' · otaId ' + d.ota : '') + (d.board ? ' · ' + d.board : '');
+	}
+	creditsState('cdevstate', d.ota ? 'upd' : 'wait', d.ota ? ('otaId ' + d.ota) : 'otaId n/d');
+}
 /* Etichetta "webOS <sdkVersion> · Chromium <n>" letta a runtime (niente testo fisso) */
 function syncVerLabel() {
 	var el = $('cver2');
@@ -4132,11 +4200,9 @@ function syncVerLabel() {
 	var m = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
 	var cr = m ? ('Chromium ' + m[1]) : '';
 	el.textContent = cr || 'webOS';
-	if (!TV.hasBridge()) return;
-	TV.luna('luna://com.webos.service.tv.systemproperty/getSystemInfo', { keys: ['sdkVersion'] }, 5000, function (r) {
-		var s = (r && r.ok && r.data && r.data.sdkVersion) ? String(r.data.sdkVersion) : '';
-		if (!s) return;
-		el.textContent = 'webOS ' + s + (cr ? ' · ' + cr : '');
+	devInfo(function (d) {
+		if (!el || !d || !d.sdk) return;
+		el.textContent = 'webOS ' + d.sdk + (cr ? ' · ' + cr : '');
 	});
 }
 function creditsCheck(forceUpdateCheck) {
@@ -4155,6 +4221,7 @@ function creditsCheck(forceUpdateCheck) {
 	});
 
 	syncVerLabel();
+	devInfo(function (d) { if (screen === ST.CREDITS) renderDevRow(d); });
 
 	$('cisp').textContent = '—';
 	creditsState('cispstate', 'wait', 'verifica DNS…');
@@ -4186,8 +4253,8 @@ function creditsCheck(forceUpdateCheck) {
 	function checkLocalProxyFallback() {
 		var pb = proxyBase();
 		if (!pb) {
-			$('cproxy').textContent = 'disattivato';
-			creditsState('cproxystate', 'ko', 'non configurato');
+			$('cproxy').textContent = TV.hasBridge() ? 'hbchannel · curl assente' : 'disattivato';
+			creditsState('cproxystate', 'wait', 'non configurato');
 			return;
 		}
 		if (pb.charAt(pb.length - 1) !== '/') pb += '/';
