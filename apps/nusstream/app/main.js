@@ -1,10 +1,13 @@
-/* NusStream 0.6.7 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.8 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.8:
+ *   - Proxy a IP FISSO (PC/NAS/Raspberry/router): embed + playlist + segmenti dallo stesso
+ *     indirizzo. I token Vixcloud sono legati all'IP, quindi un worker senza IP stabile
+ *     non basta (403 al primo segmento): rimosso.
+ *   - proxyUrl(): con `nusstream.proxy` configurato anche la playlist passa dal proxy
+ *   - Senza proxy né root resta il handoff al browser TV
  * Novità 0.6.7:
- *   - Proxy cloud (Cloudflare Worker): con l'URL configurato il player integrato funziona
- *     anche senza root e senza PC. Il worker scarica l'unica pagina /embed/ che esige il
- *     Referer (7 KB); playlist, chiave AES e segmenti arrivano diretti alla TV (ACAO *).
- *   - embedGet: ordine bridge root → proxy cloud → refproxy PC → XHR diretto
+ *   - Proxy cloud (Cloudflare Worker): embed con Referer (poi rivelatosi insufficiente)
  * Novità 0.6.6:
  *   - Handoff: se il player non può riprodurre (Vixcloud 403 senza Referer) apre il titolo
  *     nel browser interno della TV (pulsante "Apri nel browser TV")
@@ -178,6 +181,7 @@ var HINTS = {
 	episodes: '←→↑↓ Seleziona episodio · OK Avvia · Back Torna',
 	search: 'Tastiera: ←→↑↓ seleziona · OK inserisci · ↓ Risultati · Back Chiudi',
 	credits: '←→ Pulsanti · OK Esegui / Aggiorna · Back Torna',
+	proxy: 'Tastiera TV: digita l\'indirizzo · OK Salva · Back Annulla',
 	profili: '←→ Profilo · ↓ Azioni · OK Entra · Back Torna',
 	profilinome: '←→↑↓ Seleziona lettera · OK Scrivi · Back Annulla',
 	play: '↑ Opzioni & Trama · OK Pausa/Play · ←→ Seek · Giallo: Audio/Sub · Verde: Episodi · Back Esci'
@@ -857,49 +861,41 @@ function hostPath(path, qs) {
  * Su PC / fallback usiamo refproxy locale (http://127.0.0.1:8897) e infine XHR diretto. */
 var LS_PROXY = 'nusstream.proxy';
 var PROXY_DEF = 'http://127.0.0.1:8897/'; /* default solo FUORI dalla TV: sulla TV 127.0.0.1 è la TV stessa */
+var hbcDead = false; /* hbchannel/root già risultato inerte: non ritentare a ogni titolo */
 function proxyBase() {
 	var p = lsGet(LS_PROXY, TV.hasBridge() ? '' : PROXY_DEF);
 	return (typeof p === 'string' && p) ? p : '';
 }
-/* Proxy cloud (Cloudflare Worker): unica via senza root e senza PC. Vedi proxy/README.md.
- * Contratto identico al refproxy: ?u=<embed>&r=<referer>&k=<chiave>. */
-var LS_VPROXY = 'nusstream.vproxy';
-var VPROXY_DEF = 'https://ziobill.mikedeang.workers.dev/'; /* Cloudflare Worker: embed con Referer */
-var VPROXY_KEY = 'nsk_7f3c2a9e14b8';
-function vproxyBase() {
-	var p = lsGet(LS_VPROXY, VPROXY_DEF);
-	return (typeof p === 'string' && p) ? p : '';
+/* Proxy con IP FISSO (PC, NAS, Raspberry, router): unica via per il player integrato senza root.
+ * I token Vixcloud sono legati all'IP che scarica l'embed, quindi embed+playlist+segmenti devono
+ * uscire dallo stesso indirizzo: un worker senza IP stabile non basta (403 al primo segmento).
+ * Contratto: ?u=<url assoluto>&r=<referer>; il proxy scarica e riscrive gli m3u8.
+ * Vedi proxy/README.md e proxy/refproxy.py. */
+function proxyUrl(url) {
+	var p = proxyBase();
+	if (!p) return url;
+	if (p.charAt(p.length - 1) !== '/') p += '/';
+	return p + '?u=' + encodeURIComponent(url) + '&r=' + encodeURIComponent((eng.host || SEEDS[0]) + '/');
 }
 function embedGet(emb, cb) {
 	var ref = (eng.host || SEEDS[0]) + '/';
-	function viaVproxy(next) {
-		var vp = vproxyBase();
-		if (!vp) { next(); return; }
-		netGet(vp + '?k=' + VPROXY_KEY + '&u=' + encodeURIComponent(emb) + '&r=' + encodeURIComponent(ref), '', function (r) {
-			if (r.ok && /masterPlaylist/.test(r.text)) {
-				diag.bypass = 'proxy';
-				cb({ ok: true, status: 200, text: r.text, via: 'proxy' });
-				return;
-			}
-			next();
-		}, 12000);
-	}
 	function tryProxyAndDirect() {
 		var p = proxyBase();
-		if (!p) { viaVproxy(function () { netGet(emb, '', cb); }); return; }
-		if (p.charAt(p.length - 1) !== '/') p += '/';
-		netGet(p + '?u=' + encodeURIComponent(emb) + '&r=' + encodeURIComponent(ref), '', function (r) {
-			if (r.ok && /masterPlaylist/.test(r.text)) { cb(r); return; }
-			viaVproxy(function () { netGet(emb, '', cb); });
-		}, 6000);
+		if (!p) { netGet(emb, '', cb); return; }
+		netGet(proxyUrl(emb), '', function (r) {
+			if (r.ok && /masterPlaylist/.test(r.text)) { diag.bypass = 'proxy'; cb(r); return; }
+			netGet(emb, '', cb);
+		}, 8000);
 	}
-	if (TV.hasBridge()) {
+	if (TV.hasBridge() && !hbcDead) {
 		TV.httpGet(emb, ref, '', 10, function (res) {
 			if (res.ok && res.out && /masterPlaylist/.test(res.out)) {
 				diag.bypass = 'hbchannel';
 				cb({ ok: true, status: 200, text: res.out, via: 'hbchannel' });
 				return;
 			}
+			/* root assente o curl muto: non riprovare per ogni titolo (10 s buttati) */
+			if (!res.ok) hbcDead = true;
 			tryProxyAndDirect();
 		});
 		return;
@@ -1149,7 +1145,8 @@ function resolveStream(item, attempt, cb) {
 			}
 			var sep = pu.indexOf('?') >= 0 ? '&' : '?';
 			var url = (pu + sep + 'ub=1&token=' + tk + '&expires=' + ex).replace(/&amp;/g, '&');
-			cb(url, null, emb);
+			/* Con un proxy a IP fisso passa tutto da lì: playlist riscritta server-side. */
+			cb(proxyUrl(url), null, emb);
 		});
 	});
 }
@@ -3161,6 +3158,14 @@ var lastRepeatTs = 0;
 var keydownHandler = function (e) {
 	var k = e.keyCode;
 	if (splashOn) { e.preventDefault(); return; }
+	/* Input proxy attivo: i caratteri vanno alla tastiera virtuale webOS, non alla UI */
+	if (peEditOn) {
+		if (k === 461 || k === 27) { chiudiProxyEdit(false); e.preventDefault(); return; }
+		if (k === 13) { chiudiProxyEdit(true); e.preventDefault(); return; }
+		var peInp = $('peinput');
+		if (k === 8 && !(peInp && peInp.value)) { chiudiProxyEdit(false); e.preventDefault(); return; }
+		return;
+	}
 	if (e.repeat && k >= 37 && k <= 40) {
 		var nowTs = Date.now();
 		if (nowTs - lastRepeatTs < 45) { e.preventDefault(); return; }
@@ -3322,10 +3327,12 @@ window.addEventListener('popstate', function () {
 });
 document.addEventListener('keydown', function (e) {
 	var k = e.keyCode;
+	if (peEditOn) return; /* lascia arrivare l'IME/backspace all'input del proxy */
 	if (k === 461 || k === 8 || k === 27) e.preventDefault();
 }, true);
 document.addEventListener('keyup', function (e) {
 	var k = e.keyCode;
+	if (peEditOn) return;
 	if (k === 461 || k === 8 || k === 27) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 
@@ -3346,6 +3353,10 @@ document.addEventListener('click', function (e) {
 		if (el.closest && el.closest('#cupdbtn')) { creditsFocus = 0; syncCreditsFocus(); updaterPrimaryAction(); return; }
 		if (el.closest && el.closest('#cdombtn')) { creditsFocus = 1; syncCreditsFocus(); manualDomainDiscovery(); return; }
 		if (el.closest && el.closest('#crefresh')) { creditsFocus = 2; syncCreditsFocus(); creditsCheck(true); return; }
+		if (el.closest && el.closest('#cproxybtn')) { creditsFocus = 3; syncCreditsFocus(); apriProxyEdit(); return; }
+		if (el.closest && el.closest('#pesave')) { chiudiProxyEdit(true); return; }
+		if (el.closest && el.closest('#pecancel')) { chiudiProxyEdit(false); return; }
+		if (el.id === 'proxyedit') { chiudiProxyEdit(false); return; }
 		if (el.closest && el.closest('#cclose')) { chiudiCredits(); return; }
 		return;
 	}
@@ -3639,7 +3650,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.7';
+var APP_VER = '0.6.8';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [
@@ -4369,44 +4380,85 @@ function creditsCheck(forceUpdateCheck) {
 	});
 	runPreflight(function () { renderDohRows(); });
 
-	if (TV.hasBridge()) {
-		$('cproxy').textContent = 'hbchannel · root curl';
-		creditsState('cproxystate', 'wait', 'verifica…');
-		var tHb = Date.now();
-		TV.exec('command -v curl || command -v wget', 5000, function (r) {
-			if (screen !== ST.CREDITS) return;
-			if (r.ok && r.out.trim()) {
-				creditsState('cproxystate', 'ok', 'attivo (zero-daemon · ' + (Date.now() - tHb) + ' ms)');
-			} else {
-				checkLocalProxyFallback();
-			}
-		});
-	} else {
-		checkLocalProxyFallback();
-	}
+	checkProxyRow();
 
-	function checkLocalProxyFallback() {
+	function checkProxyRow() {
 		var pb = proxyBase();
+		syncProxyRow();
 		if (!pb) {
-			$('cproxy').textContent = TV.hasBridge() ? 'hbchannel · curl assente' : 'disattivato';
+			$('cproxy').textContent = TV.hasBridge() ? 'hbchannel · root curl' : 'disattivato';
 			creditsState('cproxystate', 'wait', 'non configurato');
+			if (!TV.hasBridge()) return;
+			TV.exec('command -v curl || command -v wget', 5000, function (r) {
+				if (screen !== ST.CREDITS) return;
+				if (!(r.ok && r.out.trim())) $('cproxy').textContent = 'hbchannel · curl assente';
+			});
 			return;
 		}
 		if (pb.charAt(pb.length - 1) !== '/') pb += '/';
-		$('cproxy').textContent = pb.replace(/^http:\/\//, '');
+		$('cproxy').textContent = pb.replace(/^https?:\/\//, '');
 		creditsState('cproxystate', 'wait', 'verifica…');
 		var t1 = Date.now();
 		netGet(pb + 'ping', '', function (r) {
 			if (screen !== ST.CREDITS) return;
 			if (r && r.ok) creditsState('cproxystate', 'ok', 'online · ' + (Date.now() - t1) + ' ms');
-			else creditsState('cproxystate', 'ko', 'offline · fallback iframe');
+			else creditsState('cproxystate', 'ko', 'offline · fallback ' + (TV.hasBridge() ? 'hbchannel' : 'iframe'));
 		}, 4000);
 	}
 
 	renderUpdaterCard();
 	if (forceUpdateCheck || !updState.checkedOnce) checkForUpdates(false);
 }
-var CREDITS_BTNS = ['cupdbtn', 'cdombtn', 'crefresh', 'cclose'];
+var CREDITS_BTNS = ['cupdbtn', 'cdombtn', 'crefresh', 'cproxybtn', 'cclose'];
+var peEditOn = false;
+
+/* ---------------- Proxy streaming: indirizzo impostabile dalla TV ---------------- */
+function proxyShort(v) {
+	if (!v) return 'disattivato';
+	return String(v).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+}
+function syncProxyRow() {
+	var el = $('cproxyval');
+	if (el) el.textContent = proxyShort(proxyBase());
+}
+/* '' = disattiva, null = indirizzo non valido, altrimenti stringa con "/" finale */
+function proxyNormalizza(v) {
+	v = String(v == null ? '' : v).replace(/^\s+|\s+$/g, '').replace(/\/+$/, '');
+	if (!v) return '';
+	if (!/^https?:\/\/([A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?)(:\d+)?(\/[A-Za-z0-9._\-\/]*)?$/.test(v)) return null;
+	return v + '/';
+}
+function apriProxyEdit() {
+	peEditOn = true;
+	$('proxyedit').className = '';
+	$('peinput').value = proxyBase();
+	setHint(HINTS.proxy);
+	/* webOS mostra la tastiera virtuale solo su un input che ha davvero il focus */
+	setTimeout(function () { try { $('peinput').focus(); } catch (e) {} }, 120);
+}
+function chiudiProxyEdit(save) {
+	if (!peEditOn) return;
+	var inp = $('peinput'), v = inp ? inp.value : '', n = '';
+	if (save) {
+		n = proxyNormalizza(v);
+		if (n === null) {
+			/* resta in modifica: il testo digitato non va perso */
+			showAppToast('Indirizzo proxy non valido: usa http://host:porta/', true);
+			try { inp.focus(); } catch (e) {}
+			return;
+		}
+	}
+	peEditOn = false;
+	try { if (inp) inp.blur(); } catch (e) {}
+	$('proxyedit').className = 'hidden';
+	setHint(HINTS.credits);
+	syncCreditsFocus();
+	if (!save) return;
+	lsSet(LS_PROXY, n);
+	syncProxyRow();
+	showAppToast(n ? ('Proxy streaming: ' + proxyShort(n)) : 'Proxy streaming disattivato', false);
+	if (screen === ST.CREDITS) creditsCheck(false);
+}
 function syncCreditsFocus() {
 	for (var i = 0; i < CREDITS_BTNS.length; i++) {
 		var el = $(CREDITS_BTNS[i]);
@@ -4419,14 +4471,19 @@ function apriCredits() {
 	$('searchview').className = 'hidden';
 	$('playerview').className = 'hidden';
 	$('creditsview').className = '';
+	$('proxyedit').className = 'hidden';
+	peEditOn = false;
 	document.body.classList.remove('in-player');
 	creditsFocus = 0;
 	syncCreditsFocus();
+	syncProxyRow();
 	creditsCheck(false);
 	setHint(HINTS.credits);
 }
 function chiudiCredits() {
 	screen = ST.HOME;
+	peEditOn = false;
+	$('proxyedit').className = 'hidden';
 	$('creditsview').className = 'hidden';
 	curNav = 'home';
 	navIdx = 1;
@@ -4448,6 +4505,7 @@ function keyCredits(k) {
 		if (creditsFocus === 0) updaterPrimaryAction();
 		else if (creditsFocus === 1) manualDomainDiscovery();
 		else if (creditsFocus === 2) creditsCheck(true);
+		else if (creditsFocus === 3) apriProxyEdit();
 		else chiudiCredits();
 		return;
 	}

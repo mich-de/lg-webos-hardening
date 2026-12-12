@@ -1,6 +1,6 @@
 {
   "id": "org.nusstream.app",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "vendor": "NusStream",
   "type": "web",
   "main": "index.html",

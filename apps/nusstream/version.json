@@ -1,9 +1,9 @@
 {
     "appId":  "org.nusstream.app",
-    "version":  "0.6.7",
-    "ipk":  "org.nusstream.app_0.6.7_all.ipk",
-    "sha256":  "b8e1e096a81f588bfedcdaf35c1a22510b0d2ccafec8a523a231d6eb7b239154",
-    "updatedAt":  "2026-12-12T17:19:44Z",
+    "version":  "0.6.8",
+    "ipk":  "org.nusstream.app_0.6.8_all.ipk",
+    "sha256":  "c5c904a11a3a9171c8864d772ecaaf296ef6fe814165f37b467300cab6903f8d",
+    "updatedAt":  "2026-12-12T17:40:38Z",
     "seeds":  [
                   "https://streamingcommunityz.place",
                   "https://streamingcommunityz.dad",

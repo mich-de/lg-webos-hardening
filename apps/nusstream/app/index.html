@@ -218,11 +218,24 @@
       </div>
     </div>
 
+    <!-- Editor indirizzo proxy streaming -->
+    <div id="proxyedit" class="hidden">
+      <div id="pebox">
+        <div id="petitle">Proxy streaming</div>
+        <input id="peinput" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8897/">
+        <div id="pehint">OK salva · Back annulla · campo vuoto = disattiva</div>
+        <div id="pebtns">
+          <div id="pesave" class="cbtn primary" role="button" aria-label="Salva proxy">✓ Salva</div>
+          <div id="pecancel" class="cbtn" role="button" aria-label="Annulla">✕ Annulla</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Info, Diagnostica & Updater -->
     <div id="creditsview" class="hidden">
       <div id="chead">
         <div id="cbrand">Nus<span>Stream</span></div>
-        <div id="cmeta"><span class="cver" id="cver">0.6.7</span><span class="cdotdot">·</span><span>org.nusstream.app</span><span class="cdotdot">·</span><span id="cver2">webOS</span></div>
+        <div id="cmeta"><span class="cver" id="cver">0.6.8</span><span class="cdotdot">·</span><span>org.nusstream.app</span><span class="cdotdot">·</span><span id="cver2">webOS</span></div>
       </div>
 
       <div id="cstatus">
@@ -263,6 +276,7 @@
         <div id="cupdbtn" class="cbtn" role="button" aria-label="Controlla o installa aggiornamento">↻ Controlla aggiornamenti</div>
         <div id="cdombtn" class="cbtn" role="button" aria-label="Cerca nuovo dominio StreamingCommunity">🌐 Cerca nuovo dominio</div>
         <div id="crefresh" class="cbtn" role="button" aria-label="Ricontrolla stato">↻ Verifica stato</div>
+        <div id="cproxybtn" class="cbtn" role="button" aria-label="Imposta indirizzo proxy streaming">⚙ Proxy streaming: <b id="cproxyval">disattivato</b></div>
         <div id="cclose" class="cbtn" role="button" aria-label="Chiudi info">✕ Chiudi (Back)</div>
       </div>
 

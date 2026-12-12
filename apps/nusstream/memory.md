@@ -89,3 +89,20 @@ App webOS LG (TV, webOS 5.6.2) che fa da client per StreamingCommunity, UI stile
 - `app/main.css`: `gap` in flex alle righe ~192 e 913-958 → ignorato da Chromium 68, va rimosso.
 - `app/index.html:225`: "webOS 5 / Chromium 68" scritto a mano, etichetta statica non rilevata.
 - 11 `.ipk` storici ancora tracciati nel repo; `.gitignore` non contiene `*.ipk`.
+
+## 0.6.6 → 0.6.7 (12/12/2026) — Referer proibito e proxy cloud
+- **Perché serve un proxy**: `https://vixcloud.cc/embed/<id>?token=…` risponde **403** senza `Referer` del sito e **200** con. `Referer` è header proibito (spec Fetch, forbidden header names) e da origine `file://` non esiste: nessun JS può forgiarlo. Forum ufficiale LG (thread 779): "we only support LG SDK and API issues", nessuna API. Anche `com.webos.service.downloadmanager` ha `customHttpHeaders`, ma `download` sta nel gruppo permessi `oem` → inutilizzabile senza firma/root.
+- **Misura decisiva (12/12/2026)**: tutta la catena video è **aperta** senza Referer, con `Access-Control-Allow-Origin: *`:
+  | Richiesta | Esito |
+  |---|---|
+  | `/playlist/<id>?token=…&expires=…&ub=1` (master) | 200, 9 898 B |
+  | `/playlist/<id>?type=video&rendition=720p&token=…` (variant) | 200, 147 193 B, 891 segmenti |
+  | `/storage/enc.key` (AES-128) | 200, 16 B, hex `b20782cb…c9a6a` |
+  | `sc-u14-01.vix-content.net/.../*.ts` | **206**, `video/mp2t` |
+
+  Solo l'embed HTML (7 359 B) richiede il `Referer`. `?b=1&asn=&cf=0` sul master **rompe** (403): usare solo `token`+`expires`+`ub=1`.
+- **0.6.6**: pulsante `🌐 Apri nel browser TV` nel player quando il sorgente non è riproducibile; `openInTvBrowser()` via `applicationManager/launch` con `params.target`, id `com.webos.app.browser`/`webBrowser`/`opera` e fallback `listLaunchPoints`; `watchUrl()` = `/it/watch/<tid>-<slug>` (+`episode_id`); errori onesti (`embed 403 (Vixcloud richiede Referer…)`) al posto del falso `server iframe HTTP 200`; bug corretto: `/web/i` matchava `com.webos.app.*` (contiene "webos") e avrebbe aperto il Content Store. Deploy TV1 ok, ipk 181 992 B sha256 `360d71a9…f85c7`.
+- **0.6.7**: Cloudflare Worker in `apps/nusstream/proxy/worker.js` (+ `proxy/README.md`), URL `https://ziobill.mikedeang.workers.dev/`, chiave `nsk_7f3c2a9e14b8`, contratto `?k=&u=<embed>&r=<referer>`, whitelist host `vixcloud.cc|vixcloud.co|*.vix-content.net`. Verificato dal vivo: 200, 7 359 B, `ACAO: *`, `masterPlaylist` presente. `embedGet` ordine: bridge root → proxy cloud → refproxy PC → XHR diretto (`VPROXY_DEF` in `main.js`, override via `localStorage` `nusstream.vproxy`). ipk 0.6.7 sha256 `b8e1e096…3954`, deploy TV1 `DEPLOY_OK`, push + release `v0.6.7`.
+- **Perché non far passare tutto da Cloudflare**: solo l'embed lo richiede; il video sono 891 richieste/episodio e il ToS Cloudflare (§2.8) vieta il video delivery su piani non-Stream, oltre a consumare il free tier (100k/giorno ≈ 110 episodi). GitHub non può fare da proxy (Pages = statico; Actions = 20-60 s e token nel repo pubblico).
+- **TV2 in un'altra casa** (rete diversa): TV1 non è raggiungibile → il proxy deve stare su internet: è la ragione del Worker.
+- **Fallback**: se il worker è giù/spento resta il pulsante browser di 0.6.6.
