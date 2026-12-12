@@ -4,6 +4,8 @@ build/
 dist-legacy/
 *.log
 *.zip
+# pacchetti webOS compilati (non tracciati, si ricreano con ares-package)
+*.ipk
 # screenshot/non-sorgente (icone e loghi restano tracciati)
 shot*.png
 _old_icons/

@@ -8,7 +8,7 @@ from tvrun import run
 
 import os
 HOST = os.environ.get("TV_IP", "192.168.188.74")
-PC_FALLBACK = os.environ.get("PC_IP", "192.168.188.81")
+PC_FALLBACK = os.environ.get("PC_IP", "192.168.188.83")
 
 def detect_pc_ip(host, port=23, timeout=2.0):
     """IP LAN del PC che la TV puo' raggiungere: sorgente del socket verso la TV."""

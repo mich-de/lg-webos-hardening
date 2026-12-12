@@ -1,5 +1,10 @@
-/* NusStream 0.6.3 — Netflix TV 2025 Edition — org.nusstream.app
+/* NusStream 0.6.4 — Netflix TV 2025 Edition — org.nusstream.app
  * Vanilla JS ES5, target webOS 5.x / Chromium 68.
+ * Novità 0.6.4:
+ *   - SEEDS: streamingcommunityz.place come dominio primario
+ *   - Bypass: traccia anche i fetch XHR reali ("non necessario (XHR ok)")
+ *   - Etichetta versione reale: webOS <sdkVersion> · Chromium <n> (runtime, no testi fissi)
+ *   - CSS: rimossi i gap (ignorati da Chromium 68) → margini sui figli
  * Novità 0.6.3:
  *   - Code review fixes: cache DoH solo su NOERROR+A, verdetto "unknown" invece di falso OK,
  *     timeout curl --doh-url/--resolve, single-flight del probe catalogo, Date via getResponseHeader
@@ -23,6 +28,7 @@
 
 /* ---------------- Config ---------------- */
 var SEEDS = [
+	'https://streamingcommunityz.place',
 	'https://streamingcommunityz.dad',
 	'https://streamingcommunityz.store',
 	'https://streamingcommunityz.one',
@@ -767,9 +773,10 @@ function discoverDomain(excludeHost, onProgress, cb) {
 
 function siteGet(url, accept, cb) {
 	var relPath = String(url || '').replace(/^https?:\/\/[^/]+/, '') || '/';
+	function done(r) { if (r && r.ok) diag.bypass = 'xhr'; cb(r); }
 	if (eng.confirmed) {
 		netGet(eng.host + relPath, accept, function (r) {
-			if (r.ok && isScPayload(r.text)) { cb(r); return; }
+			if (r.ok && isScPayload(r.text)) { done(r); return; }
 			if (r.status >= 400 && r.status < 500 && r.status !== 403) { cb(r); return; }
 			// Host morto o bloccato (DNS/5xx/403/parked): avvia single-flight discovery
 			var deadHost = eng.host;
@@ -777,14 +784,14 @@ function siteGet(url, accept, cb) {
 			engSave();
 			discoverDomain(deadHost, null, function (ok) {
 				if (!ok) { cb({ ok: false, status: r.status || 0, text: '' }); return; }
-				netGet(eng.host + relPath, accept, cb);
+				netGet(eng.host + relPath, accept, done);
 			});
 		});
 		return;
 	}
 	discoverDomain('', null, function (ok) {
 		if (!ok) { cb({ ok: false, status: 0, text: '' }); return; }
-		netGet(eng.host + relPath, accept, cb);
+		netGet(eng.host + relPath, accept, done);
 	});
 }
 /* Single-flight del probe "/": card catalogo e preflight condividono lo stesso esito */
@@ -3484,7 +3491,7 @@ document.addEventListener('visibilitychange', function () {
 });
 
 /* ---------------- Info, Diagnostica & Updater Ibrido ---------------- */
-var APP_VER = '0.6.3';
+var APP_VER = '0.6.4';
 var LS_UPD_LAN = 'nusstream.upd.lan';
 var LS_UPD_TOKEN = 'nusstream.upd.token';
 var UPD_SOURCES_DEFAULT = [
@@ -4073,8 +4080,10 @@ function renderDohRows() {
 	if (dEl) dEl.textContent = diag.dohVia ? (diag.dohVia + (diag.dohMs ? ' · ' + diag.dohMs + ' ms' : '') + (diag.dohIp ? ' · ' + diag.dohIp : '')) : (diag.dohErr || '—');
 	if (diag.dohVia) creditsState('cdohstate', 'ok', diag.dohErr ? diag.dohErr : 'ok');
 	else creditsState('cdohstate', diag.dohErr ? 'ko' : 'wait', diag.dohErr ? 'non raggiungibile' : 'verifica…');
-	if (bEl) bEl.textContent = diag.bypass || 'n/d';
-	creditsState('cbypassstate', diag.bypass ? 'ok' : 'wait', diag.bypass ? 'attivo' : 'n/d');
+	var catOk = !!(catalogProbe.t && catalogProbe.ok);
+	if (bEl) bEl.textContent = diag.bypass || (catOk ? 'non necessario (XHR ok)' : 'n/d');
+	if (diag.bypass) creditsState('cbypassstate', 'ok', 'attivo');
+	else creditsState('cbypassstate', catOk ? 'ok' : 'wait', catOk ? 'non necessario' : 'n/d');
 }
 function renderPreflight(res) {
 	var box = $('preflight');
@@ -4116,6 +4125,20 @@ function creditsState(id, kind, text) {
 	el.className = 'cstate ' + kind;
 	el.textContent = text;
 }
+/* Etichetta "webOS <sdkVersion> · Chromium <n>" letta a runtime (niente testo fisso) */
+function syncVerLabel() {
+	var el = $('cver2');
+	if (!el) return;
+	var m = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
+	var cr = m ? ('Chromium ' + m[1]) : '';
+	el.textContent = cr || 'webOS';
+	if (!TV.hasBridge()) return;
+	TV.luna('luna://com.webos.service.tv.systemproperty/getSystemInfo', { keys: ['sdkVersion'] }, 5000, function (r) {
+		var s = (r && r.ok && r.data && r.data.sdkVersion) ? String(r.data.sdkVersion) : '';
+		if (!s) return;
+		el.textContent = 'webOS ' + s + (cr ? ' · ' + cr : '');
+	});
+}
 function creditsCheck(forceUpdateCheck) {
 	var t0 = Date.now();
 	var host = (eng.host || SEEDS[0]).replace(/^https:\/\//, '');
@@ -4124,11 +4147,14 @@ function creditsCheck(forceUpdateCheck) {
 	creditsState('csitestate', 'wait', 'verifica…');
 
 	probeCatalog(true, function (c) {
+		renderDohRows();
 		if (screen !== ST.CREDITS) return;
 		$('chost').textContent = (eng.host || SEEDS[0]).replace(/^https:\/\//, '');
 		if (c.ok) creditsState('csitestate', 'ok', 'online · ' + (Date.now() - t0) + ' ms');
 		else creditsState('csitestate', 'ko', 'offline (premi Cerca nuovo dominio)');
 	});
+
+	syncVerLabel();
 
 	$('cisp').textContent = '—';
 	creditsState('cispstate', 'wait', 'verifica DNS…');
